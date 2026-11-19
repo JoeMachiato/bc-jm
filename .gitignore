@@ -1,0 +1,11 @@
+build/
+*.exe
+*.o
+*.obj
+*.asm
+*.out
+*.log
+!stdlib/runtime.asm
+.vscode/
+.idea/
+*~
