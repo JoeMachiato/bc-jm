@@ -216,6 +216,15 @@ static void parse_statement(void) {
         expect_token(TOK_IDENT);
         expect_token(TOK_SEMICOLON);
     }
+    else if(tok == TOK_IDENT) {
+        int idx = find_var_idx();
+        expect_token(TOK_IDENT);
+        expect_token(TOK_EQUALS);
+        parse_expression();
+        if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }
+        else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
+        expect_token(TOK_SEMICOLON);
+    }
     else {
         fprintf(stderr, "Unknown statement, got token %s\n", tok_name(tok)); exit(1);
     }
@@ -227,7 +236,7 @@ static void parse_function(void) {
     expect_token(TOK_LBRACE);
     while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
     expect_token(TOK_RBRACE);
-    fprintf(out, "\tpopq %%rbp\n\tret\n");
+    fprintf(out, "\tmovq %%rbp, %%rsp\n\tpopq %%rbp\n\tret\n");
     clear_stack();
 }
 
@@ -239,7 +248,7 @@ static void parse_toplevel(void) {
     if(tok == TOK_LPAREN) {
         // FUNCTION
         fprintf(out, "\t.text\n\t.globl %s\n%s:\n", name, name);
-        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n");
+        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n\tsubq $2048, %%rsp\n");
         parse_function();
     }
     else if(tok == TOK_NUM) {
