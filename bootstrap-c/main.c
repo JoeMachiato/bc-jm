@@ -150,51 +150,107 @@ static int new_label(void) { return label_id++; }
 
 // --------------------------------------------------
 // PARSER & CODE GENERATION
-/*
-static void parse_program(FILE *out) {
+static FILE *out;
+
+static const char *tok_name(uint32_t t) {
+    static char buf[2];   // FOR SINGLE-CHAR TOKENS
+
+    switch(t) {
+        case TOK_EOF: return "EOF";
+        case TOK_ERROR: return "ERROR";
+        case TOK_AUTO: return "auto";
+        case TOK_EXTRN: return "extrn";
+        case TOK_RETURN: return "return";
+        case TOK_IDENT: return "identifier";
+        case TOK_NUM: return "number";
+    }
+
+    buf[0] = (char)t; // PUNCTUATORS ARE THEIR OWN ASCII CODE
+    buf[1] = '\0';
+    return buf;
+}
+
+static void expect_token(uint32_t e) {
+    if(tok != e) {
+        fprintf(stderr, "Expected token %s ", tok_name(e));
+        fprintf(stderr, "got token %s\n", tok_name(tok));
+        exit(1); 
+    }
     next_token();
-    while(tok != TOK_EOF) {
-        // TODO prosty, jednoprzebiegowy parser rekurencyjny bez AST, który od razu wypluwa gotowy kod asemblera do pliku
+}
+
+static void parse_expression(void) {
+    fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val);
+    expect_token(TOK_NUM);
+}
+
+static void parse_statement(void) {
+    if(tok == TOK_RETURN) {
+        expect_token(TOK_RETURN);
+        expect_token(TOK_LPAREN);
+        parse_expression();
+        expect_token(TOK_RPAREN);
+        expect_token(TOK_SEMICOLON);
+    }
+    else {
+        fprintf(stderr, "Unknown statement, got token %s\n", tok_name(tok)); exit(1);
     }
 }
-*/
+
+static void parse_function(void) {
+    char name[MAX_IDENT];
+    strcpy(name, tok_str);
+    expect_token(TOK_IDENT); // FUNCTION NAME
+    fprintf(out, "\t.globl %s\n%s:\n", name, name);
+    fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n");
+    expect_token(TOK_LPAREN);
+    expect_token(TOK_RPAREN);
+    expect_token(TOK_LBRACE);
+    while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
+    expect_token(TOK_RBRACE);
+    fprintf(out, "\tpopq %%rbp\n\tret\n");
+}
+
+static void parse_program(void) {
+    next_token();
+    while(tok != TOK_EOF) { parse_function(); }
+}
+
 // --------------------------------------------------
 // FILE I/O & ASSEMBLER DRIVER
-// static char *read_file(const char *path);
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if(!f) { fprintf(stderr, "Cannot open %s\n", path); exit(1); }
+    
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    char *buff = malloc(size + 1);
+    if(!buff) { fprintf(stderr, "Out of memory\n"); exit(1); }
+
+    size_t i = fread(buff, 1, size, f);
+    buff[i] = '\0'; // LEXER NEEDS END OF STRING
+    fclose(f);
+    
+    return buff;
+}
 // static void compile_asm(const char *asm_path, const char *out_path);
 
 
 // --------------------------------------------------
 // MAIN
-int main(void) {
-    seek = "auto x_1; ą return 42;";
-    do {
-        next_token();
-        printf("tok=%u str=%s val=%llu\n", tok, tok_str, (unsigned long long)tok_val);
-    } while (tok != TOK_EOF);
+int main(int argc, char **argv) {
+    if(argc < 2) { fprintf(stderr, "Usage: %s file.b\n", argv[0]); return(1); }
 
-    strcpy(tok_str, "x");
-    add_var(false);
-    strcpy(tok_str, "ext_var");
-    add_var(true);
-    strcpy(tok_str, "y");
-    add_var(false);
+    char *src = read_file(argv[1]);
+    seek = src;
 
-    strcpy(tok_str, "x");
-    printf("x=%d\n", find_var());
-    strcpy(tok_str, "ext_var");
-    printf("ext_var=%d\n", find_var());
-    strcpy(tok_str, "y");
-    printf("y=%d\n", find_var());
+    out = fopen("out.s", "w");
+    if(!out) { fprintf(stderr, "Cannot open out.s\n"); return(1); }
+    parse_program();
 
-    int l0 = new_label();
-    int l1 = new_label();
-    printf("labels=%d,%d\n", l0, l1);
-
-    clear_stack();
-    strcpy(tok_str, "x");
-    add_var(false);
-    printf("x_after_clear=%d\n", find_var());
-
+    fclose(out);
+    free(src);
     return 0;
 }
