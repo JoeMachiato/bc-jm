@@ -153,7 +153,7 @@ static int new_label(void) { return label_id++; }
 static FILE *out;
 
 static const char *tok_name(uint32_t t) {
-    static char buf[2];   // FOR SINGLE-CHAR TOKENS
+    static char buf[2]; // STATIC BUFFER: DO NOT CALL TWICE IN ONE PRINTF
 
     switch(t) {
         case TOK_EOF: return "EOF";
@@ -179,6 +179,7 @@ static void expect_token(uint32_t e) {
     next_token();
 }
 
+// EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
 static void parse_expression(void) {
     fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val);
     expect_token(TOK_NUM);
@@ -235,8 +236,13 @@ static char *read_file(const char *path) {
     
     return buff;
 }
-// static void compile_asm(const char *asm_path, const char *out_path);
 
+static void compile_asm(const char *asm_path, const char *out_path) {
+    char cmd[512];
+    int asm_p = snprintf(cmd, sizeof(cmd), "gcc \"%s\" -o \"%s\"", asm_path, out_path);
+    if(asm_p < 0 || asm_p >= (int)sizeof(cmd)) { fprintf(stderr, "Path too long\n"); exit(1); }
+    if(system(cmd) != 0) { fprintf(stderr, "Assembler/Linker failed\n"); exit(1); }
+}
 
 // --------------------------------------------------
 // MAIN
@@ -251,6 +257,9 @@ int main(int argc, char **argv) {
     parse_program();
 
     fclose(out);
+    compile_asm("out.s", "out.exe");
     free(src);
+    // if (remove("out.s") != 0) { fprintf(stderr, "Remove of out.s failed\n"); }
+
     return 0;
 }

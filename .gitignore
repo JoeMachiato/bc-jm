@@ -3,9 +3,11 @@ build/
 *.o
 *.obj
 *.asm
+*.s
 *.out
 *.log
 !stdlib/runtime.asm
+!stdlib/runtime.s
 .vscode/
 .idea/
 *~
