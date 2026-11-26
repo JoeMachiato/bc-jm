@@ -107,6 +107,7 @@ static void next_token(void) { tok = tokenize(); }
 
 // --------------------------------------------------
 // SYMBOL TABLE & SEMANTIC HELPERS
+static bool var_is_extrn[MAX_VARS];
 static char var_names[MAX_VARS][MAX_IDENT];
 static int var_offset[MAX_VARS];
 static int var_count = 0;
@@ -128,17 +129,17 @@ static void add_var(bool is_extrn) {
     var_names[var_count][sizeof(var_names[0]) - 1] = '\0';
     
     // EXTRN: NO STACK SLOT, AUTO: 8 BYTES BELOW FRAME POINTER (COUNTED BY AUTO_COUNT)
+    var_is_extrn[var_count] = is_extrn;
     if(is_extrn) { var_offset[var_count] = 0; }
     else { var_offset[var_count] = -(++auto_count) * 8; }
     var_count++;
 }
 
-// USES CURRENT tok_str AS VARIABLE NAME
-static int find_var(void) {
+// USES CURRENT tok_str AS VARIABLE NAME, RETURNS TABLE INDEX
+static int find_var_idx(void) {
     int i = 0;
     while(i < var_count) {
-        // ONLY 0..VAR_COUNT-1 IS VALID, OLD NAMES AFTER CLEAR_STACK STAY IN ARRAY
-        if(strncmp(var_names[i], tok_str, strlen(tok_str) + 1) == 0) { return var_offset[i]; }
+        if(strncmp(var_names[i], tok_str, strlen(tok_str) + 1) == 0) { return i; }
         i++;
     }
     fprintf(stderr, "Unknown variable '%s'\n", tok_str); exit(1);
@@ -181,8 +182,18 @@ static void expect_token(uint32_t e) {
 
 // EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
 static void parse_expression(void) {
-    fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val);
-    expect_token(TOK_NUM);
+    if(tok == TOK_NUM) {
+        fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
+    }
+    else if(tok == TOK_IDENT) {
+        int idx = find_var_idx();
+        if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", tok_str);
+        else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]); 
+        expect_token(TOK_IDENT);
+    }
+    else {
+        fprintf(stderr, "Expected expression, got token %s\n", tok_name(tok)); exit(1);
+    }
 }
 
 static void parse_statement(void) {
@@ -193,28 +204,58 @@ static void parse_statement(void) {
         expect_token(TOK_RPAREN);
         expect_token(TOK_SEMICOLON);
     }
+    else if(tok == TOK_EXTRN) {
+        expect_token(TOK_EXTRN);
+        if(tok == TOK_IDENT) add_var(true);
+        expect_token(TOK_IDENT);
+        expect_token(TOK_SEMICOLON);        
+    }
+    else if(tok == TOK_AUTO) {
+        expect_token(TOK_AUTO);
+        if(tok == TOK_IDENT) add_var(false);
+        expect_token(TOK_IDENT);
+        expect_token(TOK_SEMICOLON);
+    }
     else {
         fprintf(stderr, "Unknown statement, got token %s\n", tok_name(tok)); exit(1);
     }
 }
 
 static void parse_function(void) {
-    char name[MAX_IDENT];
-    strcpy(name, tok_str);
-    expect_token(TOK_IDENT); // FUNCTION NAME
-    fprintf(out, "\t.globl %s\n%s:\n", name, name);
-    fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n");
     expect_token(TOK_LPAREN);
     expect_token(TOK_RPAREN);
     expect_token(TOK_LBRACE);
     while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
     expect_token(TOK_RBRACE);
     fprintf(out, "\tpopq %%rbp\n\tret\n");
+    clear_stack();
+}
+
+static void parse_toplevel(void) {
+    char name[MAX_IDENT];
+    strcpy(name, tok_str);
+    expect_token(TOK_IDENT);
+
+    if(tok == TOK_LPAREN) {
+        // FUNCTION
+        fprintf(out, "\t.text\n\t.globl %s\n%s:\n", name, name);
+        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n");
+        parse_function();
+    }
+    else if(tok == TOK_NUM) {
+        fprintf(out, "\t.data\n\t.globl %s\n%s:\n\t.quad %llu\n", name, name, (unsigned long long)tok_val);
+        expect_token(TOK_NUM);
+        expect_token(TOK_SEMICOLON);
+    }
+    else {
+        fprintf(stderr, "Expected ( or number after %s, got token %s\n", name, tok_name(tok));
+        exit(1);
+    }
 }
 
 static void parse_program(void) {
     next_token();
-    while(tok != TOK_EOF) { parse_function(); }
+    while(tok != TOK_EOF) { parse_toplevel(); }
 }
 
 // --------------------------------------------------
