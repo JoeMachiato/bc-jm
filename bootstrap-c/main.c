@@ -180,8 +180,27 @@ static void expect_token(uint32_t e) {
     next_token();
 }
 
-// EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
-static void parse_expression(void) {
+// LEFT IN %rax, RIGHT IN %rcx, RESULT IN %rax
+static void emit_binoper(uint32_t oper) {
+    switch(oper) {
+        case TOK_PLUS:
+            fprintf(out, "\taddq %%rcx, %%rax\n");    
+            break;
+
+        case TOK_MINUS:
+            fprintf(out, "\tsubq %%rcx, %%rax\n");
+            break;
+
+        case TOK_STAR:
+            fprintf(out, "\timulq %%rcx, %%rax\n");
+            break;
+
+        default:
+            fprintf(stderr, "Unknown operator %s\n", tok_name(oper)); exit(1);
+    }
+}
+
+static void parse_factor(void) {
     if(tok == TOK_NUM) {
         fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
     }
@@ -193,6 +212,31 @@ static void parse_expression(void) {
     }
     else {
         fprintf(stderr, "Expected expression, got token %s\n", tok_name(tok)); exit(1);
+    }
+}
+
+static void parse_term(void) {
+    parse_factor();
+    while(tok == TOK_STAR) {
+        uint32_t oper = tok;
+        expect_token(oper);
+        fprintf(out, "\tpushq %%rax\n");
+        parse_factor();
+        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_binoper(oper);
+    }
+}
+
+// EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
+static void parse_expression(void) {
+    parse_term();
+    while(tok == TOK_PLUS || tok == TOK_MINUS) {
+        uint32_t oper = tok;
+        expect_token(oper);
+        fprintf(out, "\tpushq %%rax\n");
+        parse_term();
+        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_binoper(oper);
     }
 }
 

@@ -1,0 +1,51 @@
+$compiler = ".\a.exe"
+$testsDir = "..\tests"
+
+$tests = [ordered]@{
+    "01_return.b" = 42
+    "02_extrn.b" = 10
+    "03_auto.b" = 42
+    "04_extrn_assign.b" = 5
+    "05_assign_var.b" = 6
+    "06_sub.b" = 64
+    "07_add_sub.b" = 13
+    "08_mul.b" = 12
+    "09_precedence.b" = 14
+}
+
+$passed = 0
+$failed = 0
+
+foreach ($name in $tests.Keys) {
+    $expected = $tests[$name]
+    $path = Join-Path $testsDir $name
+
+    Remove-Item out.s, out.exe -ErrorAction SilentlyContinue
+
+    if (-not (Test-Path $path)) {
+        Write-Host "SKIP  $name (file not found)" -ForegroundColor Yellow
+        continue
+    }
+
+    & $compiler $path 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path out.exe)) {
+        Write-Host "FAIL  $name (compilation failed)" -ForegroundColor Red
+        $failed++
+        continue
+    }
+
+    & .\out.exe
+    $actual = $LASTEXITCODE
+
+    if ($actual -eq $expected) {
+        Write-Host "PASS  $name" -ForegroundColor Green
+        $passed++
+    } else {
+        Write-Host "FAIL  $name (expected $expected, got $actual)" -ForegroundColor Red
+        $failed++
+    }
+}
+
+Write-Host ""
+Write-Host "Passed: $passed, Failed: $failed"
+if ($failed -gt 0) { exit 1 }
