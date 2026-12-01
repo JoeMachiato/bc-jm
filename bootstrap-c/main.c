@@ -231,6 +231,31 @@ static void emit_binoper(uint32_t oper) {
             fprintf(out, "\tcqto\n\tidivq %%rcx\n\tmovq %%rdx, %%rax\n");
             break;
 
+        // SIGNED COMPARISONS -> 0 OR 1 IN %rax
+        case TOK_EQ:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsete %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
+        case TOK_NEQ:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetne %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
+        case TOK_LT:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetl %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
+        case TOK_GT:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetg %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
+        case TOK_LE:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetle %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
+        case TOK_GE:
+            fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetge %%al\n\tmovzbq %%al, %%rax\n");
+            break;
+
         default:
             fprintf(stderr, "Unknown operator %s\n", tok_name(oper)); exit(1);
     }
@@ -263,7 +288,6 @@ static void parse_term(void) {
     }
 }
 
-// EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
 static void parse_expression(void) {
     parse_term();
     while(tok == TOK_PLUS || tok == TOK_MINUS) {
@@ -276,11 +300,24 @@ static void parse_expression(void) {
     }
 }
 
+// EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
+static void parse_comparison(void) {
+    parse_expression();    
+    while(tok == TOK_EQ || tok == TOK_NEQ || tok == TOK_LT || tok == TOK_GT || tok == TOK_LE || tok == TOK_GE) {
+        uint32_t oper = tok;
+        expect_token(oper);
+        fprintf(out, "\tpushq %%rax\n");
+        parse_expression();
+        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_binoper(oper);
+    }
+}
+
 static void parse_statement(void) {
     if(tok == TOK_RETURN) {
         expect_token(TOK_RETURN);
         expect_token(TOK_LPAREN);
-        parse_expression();
+        parse_comparison();
         expect_token(TOK_RPAREN);
         expect_token(TOK_SEMICOLON);
     }
@@ -300,7 +337,7 @@ static void parse_statement(void) {
         int idx = find_var_idx();
         expect_token(TOK_IDENT);
         expect_token(TOK_EQUALS);
-        parse_expression();
+        parse_comparison();
         if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }
         else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
         expect_token(TOK_SEMICOLON);

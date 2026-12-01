@@ -14,6 +14,13 @@ $tests = [ordered]@{
     "10_div.b" = 5
     "11_mod.b" = 2
     "12_div_mod_prec.b" = 14
+    "13_eq.b" = 1
+    "14_neq.b" = 0
+    "15_lt.b" = 1
+    "16_le.b" = 1
+    "17_gt.b" = 0
+    "18_ge.b" = 1
+    "19_cmp_auto.b" = 42
 }
 
 $passed = 0
