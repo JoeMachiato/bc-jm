@@ -17,6 +17,10 @@
 #define TOK_RETURN 258
 #define TOK_IDENT 259
 #define TOK_NUM 260
+#define TOK_EQ  261   // ==
+#define TOK_NEQ 262   // !=
+#define TOK_LE  263   // <=
+#define TOK_GE  264   // >=
 
 #define TOK_SEMICOLON ';'
 #define TOK_LPAREN '('
@@ -29,6 +33,11 @@
 #define TOK_STAR '*'
 #define TOK_SLASH '/'
 #define TOK_PERCENT '%'
+#define TOK_LT  '<'
+#define TOK_GT  '>'
+#define TOK_NOT '!'
+#define TOK_OR  '|'
+#define TOK_AND '&'
 
 // --------------------------------------------------
 // LEXER
@@ -79,9 +88,6 @@ static inline uint32_t tokenize(void) {
     else if(*seek == '{') { word = TOK_LBRACE; seek++; }
     else if(*seek == '}') { word = TOK_RBRACE; seek++; }
 
-    // ASSIGNMENT OPERATORS
-    else if(*seek == '=') { word = TOK_EQUALS; seek++; }
-
     // ARITHMETIC OPERATORS
     else if(*seek == '+') { word = TOK_PLUS; seek++; }
     else if(*seek == '-') { word = TOK_MINUS; seek++; }
@@ -89,9 +95,27 @@ static inline uint32_t tokenize(void) {
     else if(*seek == '/') { word = TOK_SLASH; seek++; }
     else if(*seek == '%') { word = TOK_PERCENT; seek++; }
 
-    // COMPARISON OPERATORS TBD
+    // ASSIGNMENT AND COMPARISON OPERATORS
+    else if(*seek == '=') {
+        if(seek[1] == '=') { word = TOK_EQ; seek += 2; }
+        else { word = TOK_EQUALS; seek++; }
+    }
+    else if(*seek == '!') {
+        if(seek[1] == '=') { word = TOK_NEQ; seek += 2; }
+        else { word = TOK_NOT; seek++; }
+    }
+    else if(*seek == '<') {
+        if(seek[1] == '=') { word = TOK_LE; seek += 2; }
+        else { word = TOK_LT; seek++; }
+    }
+    else if(*seek == '>') {
+        if(seek[1] == '=') { word = TOK_GE; seek += 2; }
+        else { word = TOK_GT; seek++; }
+    }
 
-    // LOGICAL OPERATORS TBD
+    // LOGICAL OPERATORS
+    else if(*seek == '|') { word = TOK_OR; seek++; }
+    else if(*seek == '&') { word = TOK_AND; seek++; } 
 
     // ELSE EVERYTHING THAT IS NOT ABOVE IS ERROR
     else {
@@ -164,6 +188,10 @@ static const char *tok_name(uint32_t t) {
         case TOK_RETURN: return "return";
         case TOK_IDENT: return "identifier";
         case TOK_NUM: return "number";
+        case TOK_EQ: return "==";
+        case TOK_NEQ: return "!=";
+        case TOK_LE: return "<=";
+        case TOK_GE: return ">=";
     }
 
     buf[0] = (char)t; // PUNCTUATORS ARE THEIR OWN ASCII CODE
@@ -195,6 +223,14 @@ static void emit_binoper(uint32_t oper) {
             fprintf(out, "\timulq %%rcx, %%rax\n");
             break;
 
+        case TOK_SLASH:
+            fprintf(out, "\tcqto\n\tidivq %%rcx\n");
+            break;
+
+        case TOK_PERCENT:
+            fprintf(out, "\tcqto\n\tidivq %%rcx\n\tmovq %%rdx, %%rax\n");
+            break;
+
         default:
             fprintf(stderr, "Unknown operator %s\n", tok_name(oper)); exit(1);
     }
@@ -217,7 +253,7 @@ static void parse_factor(void) {
 
 static void parse_term(void) {
     parse_factor();
-    while(tok == TOK_STAR) {
+    while(tok == TOK_STAR || tok == TOK_SLASH || tok == TOK_PERCENT) {
         uint32_t oper = tok;
         expect_token(oper);
         fprintf(out, "\tpushq %%rax\n");
