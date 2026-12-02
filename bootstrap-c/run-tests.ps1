@@ -21,6 +21,17 @@ $tests = [ordered]@{
     "17_gt.b" = 0
     "18_ge.b" = 1
     "19_cmp_auto.b" = 42
+    "20_block.b" = 7
+    "21_if_true.b" = 5
+    "22_if_false.b" = 9
+    "23_if_cmp.b" = 1
+    "24_if_block.b" = 8
+    "25_else.b" = 2
+    "26_else_if_chain.b" = 3
+    "27_nested_if.b" = 6
+    "28_while_sum.b" = 10
+    "29_while_zero.b" = 3
+    "30_while_nested.b" = 12
 }
 
 $passed = 0

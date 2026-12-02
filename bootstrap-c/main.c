@@ -17,10 +17,13 @@
 #define TOK_RETURN 258
 #define TOK_IDENT 259
 #define TOK_NUM 260
-#define TOK_EQ  261   // ==
+#define TOK_EQ 261   // ==
 #define TOK_NEQ 262   // !=
-#define TOK_LE  263   // <=
-#define TOK_GE  264   // >=
+#define TOK_LE 263   // <=
+#define TOK_GE 264   // >=
+#define TOK_IF 265
+#define TOK_ELSE 266
+#define TOK_WHILE 267
 
 #define TOK_SEMICOLON ';'
 #define TOK_LPAREN '('
@@ -76,6 +79,9 @@ static inline uint32_t tokenize(void) {
         if(strncmp(tok_str, "auto", strlen("auto") + 1) == 0) { word = TOK_AUTO; } 
         else if(strncmp(tok_str, "extrn", strlen("extrn") + 1) == 0) { word = TOK_EXTRN; }
         else if(strncmp(tok_str, "return", strlen("return") + 1) == 0) { word = TOK_RETURN; }
+        else if(strncmp(tok_str, "if", strlen("if") + 1) == 0) { word = TOK_IF; }
+        else if(strncmp(tok_str, "else", strlen("else") + 1) == 0) { word = TOK_ELSE; }
+        else if(strncmp(tok_str, "while", strlen("while") + 1) == 0) { word = TOK_WHILE; }
 
         // ELSE IDENTIFIER
         else { word = TOK_IDENT; }
@@ -192,6 +198,9 @@ static const char *tok_name(uint32_t t) {
         case TOK_NEQ: return "!=";
         case TOK_LE: return "<=";
         case TOK_GE: return ">=";
+        case TOK_IF: return "if";
+        case TOK_ELSE: return "else";
+        case TOK_WHILE: return "while";
     }
 
     buf[0] = (char)t; // PUNCTUATORS ARE THEIR OWN ASCII CODE
@@ -313,13 +322,21 @@ static void parse_comparison(void) {
     }
 }
 
+static int return_lbl; // EPILOGUE TARGET FOR ALL RETURNS IN CURRENT FUNCTION
+
 static void parse_statement(void) {
-    if(tok == TOK_RETURN) {
+    if(tok == TOK_LBRACE) {
+        expect_token(TOK_LBRACE);
+        while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
+        expect_token(TOK_RBRACE);
+    }
+    else if(tok == TOK_RETURN) {
         expect_token(TOK_RETURN);
         expect_token(TOK_LPAREN);
         parse_comparison();
         expect_token(TOK_RPAREN);
         expect_token(TOK_SEMICOLON);
+        fprintf(out, "\tjmp .L%d\n", return_lbl);
     }
     else if(tok == TOK_EXTRN) {
         expect_token(TOK_EXTRN);
@@ -342,18 +359,53 @@ static void parse_statement(void) {
         else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
         expect_token(TOK_SEMICOLON);
     }
+    else if(tok == TOK_IF) {
+        int else_lbl = new_label();
+        expect_token(TOK_IF);
+        expect_token(TOK_LPAREN);
+        parse_comparison();
+        expect_token(TOK_RPAREN);
+        fprintf(out, "\tcmpq $0, %%rax\n\tje .L%d\n", else_lbl);
+        parse_statement();
+        
+        if(tok == TOK_ELSE) {
+            int end_lbl = new_label();
+            expect_token(TOK_ELSE);
+            fprintf(out, "\tjmp .L%d\n", end_lbl);
+            fprintf(out, ".L%d:\n", else_lbl);
+            parse_statement();
+            fprintf(out, ".L%d:\n", end_lbl);
+        }
+        else {
+            fprintf(out, ".L%d:\n", else_lbl);
+        }
+    }
+    else if(tok == TOK_WHILE) {
+        int start_lbl = new_label();
+        int end_lbl = new_label();
+        expect_token(TOK_WHILE);
+        expect_token(TOK_LPAREN);
+        fprintf(out, ".L%d:\n", start_lbl);
+        parse_comparison();
+        expect_token(TOK_RPAREN);
+        fprintf(out, "\tcmpq $0, %%rax\n\tje .L%d\n", end_lbl);
+        parse_statement();
+        fprintf(out, "\tjmp .L%d\n", start_lbl);
+        fprintf(out, ".L%d:\n", end_lbl);
+    }
     else {
         fprintf(stderr, "Unknown statement, got token %s\n", tok_name(tok)); exit(1);
     }
 }
 
 static void parse_function(void) {
+    return_lbl = new_label();
     expect_token(TOK_LPAREN);
     expect_token(TOK_RPAREN);
     expect_token(TOK_LBRACE);
     while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
     expect_token(TOK_RBRACE);
-    fprintf(out, "\tmovq %%rbp, %%rsp\n\tpopq %%rbp\n\tret\n");
+    fprintf(out, ".L%d:\n\tmovq %%rbp, %%rsp\n\tpopq %%rbp\n\tret\n", return_lbl);
     clear_stack();
 }
 
