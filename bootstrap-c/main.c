@@ -25,6 +25,7 @@
 #define TOK_ELSE 266
 #define TOK_WHILE 267
 
+#define TOK_COMMA ','
 #define TOK_SEMICOLON ';'
 #define TOK_LPAREN '('
 #define TOK_RPAREN ')'
@@ -52,7 +53,14 @@ static char tok_str[MAX_IDENT]; // ONLY VALID ON TOK_IDENT
 static inline uint32_t tokenize(void) {
     uint32_t word;
 
-    while(isspace((unsigned char)*seek)) { seek++;} // WHITE CHARACTERS
+    while(true) {
+        while(isspace((unsigned char)*seek)) { seek++;} // WHITE CHARACTERS
+        if(*seek == '/' && seek[1] == '*') { seek+=2; // SKIP OPENING /*
+            while(*seek != '\0' && !(*seek == '*' && seek[1] == '/')) { seek++; }
+            if(*seek == '\0') { fprintf(stderr, "Unterminated comment\n"); exit(1); }
+            seek += 2; // SKIP CLOSING */
+        } else { break; }
+    }
 
     if(*seek == '\0') { word = TOK_EOF; } // END OF STRING
 
@@ -88,6 +96,7 @@ static inline uint32_t tokenize(void) {
     }
 
     // PUNCTUATORS
+    else if(*seek == ',') { word = TOK_COMMA; seek++; }
     else if(*seek == ';') { word = TOK_SEMICOLON; seek++; }
     else if(*seek == '(') { word = TOK_LPAREN; seek++; }
     else if(*seek == ')') { word = TOK_RPAREN; seek++; }
@@ -270,15 +279,49 @@ static void emit_binoper(uint32_t oper) {
     }
 }
 
+static void parse_comparison(void);
+
+// WINDOWS X64 ABI: EVALUATE ARGS ON STACK SO NESTED CALLS DON'T CLOBBER %rcx-%r9
+static void emit_call(const char *name) {
+    const char *args_registers[4] = { "%rcx", "%rdx", "%r8", "%r9" };    
+    int argc = 0;
+
+    expect_token(TOK_LPAREN);
+    if(tok != TOK_RPAREN) {
+        while(true) {
+            if(argc >= 4) { fprintf(stderr, "Too many arguments in call to '%s'\n", name); exit(1); }
+            parse_comparison();
+            fprintf(out, "\tpushq %%rax\n");
+            argc++;
+            if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
+            else { break; }
+        }
+    }
+    expect_token(TOK_RPAREN);
+
+    int i = argc - 1;
+    while(i >= 0) {
+        fprintf(out, "\tpopq %s\n", args_registers[i]);
+        i--;
+    }
+    fprintf(out, "\tcall %s\n", name);
+}
+
 static void parse_factor(void) {
     if(tok == TOK_NUM) {
         fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
     }
     else if(tok == TOK_IDENT) {
-        int idx = find_var_idx();
-        if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", tok_str);
-        else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]); 
+        char name[MAX_IDENT];
+        strncpy(name, tok_str, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
         expect_token(TOK_IDENT);
+        if(tok == TOK_LPAREN) { emit_call(name); }
+        else {
+            int idx = find_var_idx();
+            if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", var_names[idx]);
+            else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]);         
+        }
     }
     else {
         fprintf(stderr, "Expected expression, got token %s\n", tok_name(tok)); exit(1);
@@ -351,13 +394,22 @@ static void parse_statement(void) {
         expect_token(TOK_SEMICOLON);
     }
     else if(tok == TOK_IDENT) {
-        int idx = find_var_idx();
+        char name[MAX_IDENT];
+        strncpy(name, tok_str, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
         expect_token(TOK_IDENT);
-        expect_token(TOK_EQUALS);
-        parse_comparison();
-        if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }
-        else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
-        expect_token(TOK_SEMICOLON);
+        if(tok == TOK_LPAREN) {
+            emit_call(name);
+            expect_token(TOK_SEMICOLON);
+        }
+        else {
+            int idx = find_var_idx();
+            expect_token(TOK_EQUALS);
+            parse_comparison();
+            if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }
+            else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
+            expect_token(TOK_SEMICOLON);
+        }
     }
     else if(tok == TOK_IF) {
         int else_lbl = new_label();
@@ -398,9 +450,28 @@ static void parse_statement(void) {
     }
 }
 
+// WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 TO LOCAL STACK SLOTS
+static void parse_params(void) {
+    const char *args_registers[4] = { "%rcx", "%rdx", "%r8", "%r9" };
+    int prm_count = 0;
+
+    if(tok != TOK_RPAREN) {
+        while(true) {
+            if(prm_count >= 4) { fprintf(stderr, "Too many parameters\n"); exit(1); }
+            if(tok == TOK_IDENT) { add_var(false); }
+            expect_token(TOK_IDENT);
+            fprintf(out, "\tmovq %s, %d(%%rbp)\n", args_registers[prm_count], var_offset[var_count - 1]);
+            prm_count++;
+            if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
+            else { break; }
+        }
+    }
+}
+
 static void parse_function(void) {
     return_lbl = new_label();
     expect_token(TOK_LPAREN);
+    parse_params();
     expect_token(TOK_RPAREN);
     expect_token(TOK_LBRACE);
     while(tok != TOK_RBRACE && tok != TOK_EOF) { parse_statement(); }
@@ -417,7 +488,8 @@ static void parse_toplevel(void) {
     if(tok == TOK_LPAREN) {
         // FUNCTION
         fprintf(out, "\t.text\n\t.globl %s\n%s:\n", name, name);
-        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n\tsubq $2048, %%rsp\n");
+        // PROLOGUE: 2048B (MAX_VARS * 8) + 32B WINDOWS X64 SHADOW SPACE (16B ALIGNED)
+        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n\tsubq $2080, %%rsp\n");
         parse_function();
     }
     else if(tok == TOK_NUM) {

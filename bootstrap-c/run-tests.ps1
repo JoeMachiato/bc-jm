@@ -32,6 +32,14 @@ $tests = [ordered]@{
     "28_while_sum.b" = 10
     "29_while_zero.b" = 3
     "30_while_nested.b" = 12
+    "31_comments.b" = 15
+    "32_func_no_args.b" = 42
+    "33_func_one_arg.b" = 21
+    "34_func_four_args.b" = 30
+    "35_func_stmt_call.b" = 17
+    "36_func_nested_calls.b" = 30
+    "37_recursion_fact.b" = 120
+    "38_recursion_fib.b" = 55
 }
 
 $passed = 0
