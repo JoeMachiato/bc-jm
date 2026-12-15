@@ -207,6 +207,7 @@ static int var_offset[MAX_VARS];
 static int var_count = 0;
 static int auto_count = 0;
 static int label_id = 0;
+static int stack_depth = 0;
 
 // USES CURRENT tok_str AS VARIABLE NAME
 static void add_var(bool is_extrn) {
@@ -238,13 +239,23 @@ static int find_var_idx(const char *name) {
     fprintf(stderr, "Unknown variable '%s'\n", name); exit(1);
 }
 
-static void clear_stack(void) { var_count = 0; auto_count = 0; } // DOES NOT CLEAR THE MEMORY
+static void clear_stack(void) { var_count = 0; auto_count = 0; stack_depth = 0; } // DOES NOT CLEAR THE MEMORY
 
 static int new_label(void) { return label_id++; }
 
 // --------------------------------------------------
 // PARSER & CODE GENERATION
 static FILE *out;
+
+static void emit_push(const char *reg) {
+    fprintf(out, "\tpushq %s\n", reg);
+    stack_depth++;
+}
+
+static void emit_pop(const char *reg) {
+    fprintf(out, "\tpopq %s\n", reg);
+    stack_depth--;
+}
 
 static const char *tok_name(uint32_t t) {
     static char buf[2]; // STATIC BUFFER: DO NOT CALL TWICE IN ONE PRINTF
@@ -355,7 +366,7 @@ static void emit_call(const char *name) {
         while(true) {
             if(argc >= 4) { fprintf(stderr, "Too many arguments in call to '%s'\n", name); exit(1); }
             bitwise();
-            fprintf(out, "\tpushq %%rax\n");
+            emit_push("%rax");
             argc++;
             if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
             else { break; }
@@ -365,15 +376,20 @@ static void emit_call(const char *name) {
 
     int i = argc - 1;
     while(i >= 0) {
-        fprintf(out, "\tpopq %s\n", args_registers[i]);
+        emit_pop(args_registers[i]);
         i--;
     }
+    
+    // 32B WINDOWS X64 SHADOW SPACE + 8B PAD IF %rsp IS MISALIGNED
+    int pad = (stack_depth % 2 != 0) ? 40 : 32;
+    fprintf(out, "\tsubq $%d, %%rsp\n", pad);
     fprintf(out, "\tcall %s\n", name);
+    fprintf(out, "\taddq $%d, %%rsp\n", pad);
 }
 
 static void parse_factor(void) {
     if(tok == TOK_NUM) {
-        fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
+        fprintf(out, "\tmovabsq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
     }
     else if(tok == TOK_LPAREN) {
         expect_token(TOK_LPAREN);
@@ -403,7 +419,7 @@ static void parse_factor(void) {
         }
     }
     else if(tok == TOK_SQT) {
-        fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val);
+        fprintf(out, "\tmovabsq $%llu, %%rax\n", (unsigned long long)tok_val);
         expect_token(TOK_SQT);
     }
     else if(tok == TOK_STR) {
@@ -429,9 +445,10 @@ static void parse_term(void) {
     while(tok == TOK_STAR || tok == TOK_SLASH || tok == TOK_PERCENT) {
         uint32_t oper = tok;
         expect_token(oper);
-        fprintf(out, "\tpushq %%rax\n");
+        emit_push("%rax");
         parse_factor();
-        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
         emit_binoper(oper);
     }
 }
@@ -441,33 +458,49 @@ static void parse_expression(void) {
     while(tok == TOK_PLUS || tok == TOK_MINUS) {
         uint32_t oper = tok;
         expect_token(oper);
-        fprintf(out, "\tpushq %%rax\n");
+        emit_push("%rax");
         parse_term();
-        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
         emit_binoper(oper);
     }
 }
 
 // EVALUATES EXPRESSION AND LEAVES RESULT IN %rax
 static void parse_comparison(void) {
-    parse_expression();    
-    while(tok == TOK_EQ || tok == TOK_NEQ || tok == TOK_LT || tok == TOK_GT || tok == TOK_LE || tok == TOK_GE) {
+    parse_expression();
+    while(tok == TOK_LT || tok == TOK_GT || tok == TOK_LE || tok == TOK_GE) {
         uint32_t oper = tok;
         expect_token(oper);
-        fprintf(out, "\tpushq %%rax\n");
+        emit_push("%rax");
         parse_expression();
-        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
         emit_binoper(oper);
     }
 }
 
-static void parse_bitwise_and(void) {
+static void parse_equality(void) {
     parse_comparison();
+    while(tok == TOK_EQ || tok == TOK_NEQ) {
+        uint32_t oper = tok;
+        expect_token(oper);
+        emit_push("%rax");
+        parse_comparison();
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
+         emit_binoper(oper);
+    }
+}
+
+static void parse_bitwise_and(void) {
+    parse_equality();
     while(tok == TOK_AND) {
         expect_token(TOK_AND);
-        fprintf(out, "\tpushq %%rax\n");
-        parse_comparison();
-        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_push("%rax");
+        parse_equality();
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
         emit_binoper(TOK_AND);
     }
 }
@@ -476,9 +509,10 @@ static void parse_bitwise_or(void) {
     parse_bitwise_and();
     while(tok == TOK_OR) {
         expect_token(TOK_OR);
-        fprintf(out, "\tpushq %%rax\n");
+        emit_push("%rax");
         parse_bitwise_and();
-        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        fprintf(out, "\tmovq %%rax, %%rcx\n");
+        emit_pop("%rax");
         emit_binoper(TOK_OR);
     }
 }
@@ -609,8 +643,8 @@ static void parse_toplevel(void) {
     if(tok == TOK_LPAREN) {
         // FUNCTION
         fprintf(out, "\t.text\n\t.globl %s\n%s:\n", name, name);
-        // PROLOGUE: 2048B (MAX_VARS * 8) + 32B WINDOWS X64 SHADOW SPACE (16B ALIGNED)
-        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n\tsubq $2080, %%rsp\n");
+        // PROLOGUE: 2048B (MAX_VARS * 8, 16B ALIGNED); SHADOW SPACE ALLOCATED PER CALL
+        fprintf(out, "\tpushq %%rbp\n\tmovq %%rsp, %%rbp\n\tsubq $2048, %%rsp\n");
         parse_function();
     }
     else if(tok == TOK_NUM) {
