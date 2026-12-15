@@ -274,12 +274,20 @@ static void emit_binoper(uint32_t oper) {
             fprintf(out, "\tcmpq %%rcx, %%rax\n\tsetge %%al\n\tmovzbq %%al, %%rax\n");
             break;
 
+        case TOK_AND:
+            fprintf(out, "\tandq %%rcx, %%rax\n");
+            break;
+
+        case TOK_OR:
+            fprintf(out, "\torq %%rcx, %%rax\n");
+            break;
+
         default:
             fprintf(stderr, "Unknown operator %s\n", tok_name(oper)); exit(1);
     }
 }
 
-static void parse_comparison(void);
+static void bitwise(void);
 
 // WINDOWS X64 ABI: EVALUATE ARGS ON STACK SO NESTED CALLS DON'T CLOBBER %rcx-%r9
 static void emit_call(const char *name) {
@@ -290,7 +298,7 @@ static void emit_call(const char *name) {
     if(tok != TOK_RPAREN) {
         while(true) {
             if(argc >= 4) { fprintf(stderr, "Too many arguments in call to '%s'\n", name); exit(1); }
-            parse_comparison();
+            bitwise();
             fprintf(out, "\tpushq %%rax\n");
             argc++;
             if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
@@ -310,6 +318,21 @@ static void emit_call(const char *name) {
 static void parse_factor(void) {
     if(tok == TOK_NUM) {
         fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val); expect_token(TOK_NUM);
+    }
+    else if(tok == TOK_LPAREN) {
+        expect_token(TOK_LPAREN);
+        bitwise();
+        expect_token(TOK_RPAREN);
+    }
+    else if(tok == TOK_MINUS) {
+        expect_token(TOK_MINUS);
+        parse_factor();
+        fprintf(out, "\tnegq %%rax\n");
+    }
+    else if(tok == TOK_NOT) {
+        expect_token(TOK_NOT);
+        parse_factor();
+        fprintf(out, "\tcmpq $0, %%rax\n\tsete %%al\n\tmovzbq %%al, %%rax\n");
     }
     else if(tok == TOK_IDENT) {
         char name[MAX_IDENT];
@@ -365,6 +388,31 @@ static void parse_comparison(void) {
     }
 }
 
+static void parse_bitwise_and(void) {
+    parse_comparison();
+    while(tok == TOK_AND) {
+        expect_token(TOK_AND);
+        fprintf(out, "\t pushq %%rax\n");
+        parse_comparison();
+        fprintf(out, "movq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_binoper(TOK_AND);
+    }
+}
+
+static void parse_bitwise_or(void) {
+    parse_bitwise_and();
+    while(tok == TOK_OR) {
+        expect_token(TOK_OR);
+        fprintf(out, "\tpushq %%rax\n");
+        parse_bitwise_and();
+        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
+        emit_binoper(TOK_OR);
+    }
+}
+
+// TOP-LEVEL EXPRESSION ENTRY POINT
+static void bitwise(void) { parse_bitwise_or(); }
+
 static int return_lbl; // EPILOGUE TARGET FOR ALL RETURNS IN CURRENT FUNCTION
 
 static void parse_statement(void) {
@@ -376,7 +424,7 @@ static void parse_statement(void) {
     else if(tok == TOK_RETURN) {
         expect_token(TOK_RETURN);
         expect_token(TOK_LPAREN);
-        parse_comparison();
+        bitwise();
         expect_token(TOK_RPAREN);
         expect_token(TOK_SEMICOLON);
         fprintf(out, "\tjmp .L%d\n", return_lbl);
@@ -405,7 +453,7 @@ static void parse_statement(void) {
         else {
             int idx = find_var_idx();
             expect_token(TOK_EQUALS);
-            parse_comparison();
+            bitwise();
             if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }
             else { fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[idx]); }
             expect_token(TOK_SEMICOLON);
@@ -415,7 +463,7 @@ static void parse_statement(void) {
         int else_lbl = new_label();
         expect_token(TOK_IF);
         expect_token(TOK_LPAREN);
-        parse_comparison();
+        bitwise();
         expect_token(TOK_RPAREN);
         fprintf(out, "\tcmpq $0, %%rax\n\tje .L%d\n", else_lbl);
         parse_statement();
@@ -438,7 +486,7 @@ static void parse_statement(void) {
         expect_token(TOK_WHILE);
         expect_token(TOK_LPAREN);
         fprintf(out, ".L%d:\n", start_lbl);
-        parse_comparison();
+        bitwise();
         expect_token(TOK_RPAREN);
         fprintf(out, "\tcmpq $0, %%rax\n\tje .L%d\n", end_lbl);
         parse_statement();

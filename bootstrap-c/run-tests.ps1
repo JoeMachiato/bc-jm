@@ -40,6 +40,14 @@ $tests = [ordered]@{
     "36_func_nested_calls.b" = 30
     "37_recursion_fact.b" = 120
     "38_recursion_fib.b" = 55
+    "39_parens.b" = 20
+    "40_unary_minus.b" = 14
+    "41_logical_not.b" = 2
+    "42_bitwise_and.b" = 4
+    "43_bitwise_or.b" = 7
+    "44_and_or_precedence.b" = 6
+    "45_cmp_and_or_prec.b" = 1
+    "46_combined_expr.b" = 15
 }
 
 $passed = 0
