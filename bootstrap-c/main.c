@@ -7,6 +7,7 @@
 
 #define MAX_IDENT 64 // INCLUDING '\0'
 #define MAX_VARS 256
+#define MAX_STR 4096
 
 #define TOK_EOF 0
 #define TOK_ERROR 999 // OUTSIDE ASCII RANGE, NO COLLISION
@@ -42,13 +43,37 @@
 #define TOK_NOT '!'
 #define TOK_OR  '|'
 #define TOK_AND '&'
+#define TOK_SQT '\''
+#define TOK_STR '"'
 
 // --------------------------------------------------
 // LEXER
 static const char *seek;
 static uint32_t tok;
-static uint64_t tok_val; // ONLY ON TOK_NUM
+static uint64_t tok_val; // ONLY ON TOK_NUM AND TOK_SQT
 static char tok_str[MAX_IDENT]; // ONLY VALID ON TOK_IDENT
+static char str_buf[MAX_STR]; // ONLY VALID ON TOK_STR
+static int str_len;
+
+// READS ONE CHAR (HANDLING B'S '*' ESCAPES) AND ADVANCES seek
+static uint8_t read_b_char(void) {
+    if(*seek == '*') {
+        seek++;
+        if(*seek == '\0') { fprintf(stderr, "Unterminated escape sequence\n"); exit(1); }
+        uint8_t c = (uint8_t)*seek++;
+        switch(c) {
+            case '0': return '\0';
+            case 'e': return 0x04; // B EOT
+            case '(': return '{';
+            case ')': return '}';
+            case 't': return '\t';
+            case 'n': return '\n';
+            case 'r': return '\r';
+            default:  return c;    // **, *', *", ETC.
+        }
+    }
+    return (uint8_t)*seek++;
+}
 
 static inline uint32_t tokenize(void) {
     uint32_t word;
@@ -102,6 +127,36 @@ static inline uint32_t tokenize(void) {
     else if(*seek == ')') { word = TOK_RPAREN; seek++; }
     else if(*seek == '{') { word = TOK_LBRACE; seek++; }
     else if(*seek == '}') { word = TOK_RBRACE; seek++; }
+
+    // CHARACTER CONSTANTS (UP TO 8 CHARS PER 64-BIT WORD)
+    else if(*seek == '\'') {
+        seek++;
+        tok_val = 0;
+        int chars = 0;
+        while(*seek != '\'' && *seek != '\0') {
+            if(chars >= 8) { fprintf(stderr, "Character constant too long\n"); exit(1); }
+            tok_val = (tok_val << 8) | read_b_char();
+            chars++;
+        }
+        if(*seek != '\'') { fprintf(stderr, "Unterminated character constant\n"); exit(1); }
+        if(chars == 0) { fprintf(stderr, "Empty character constant\n"); exit(1); }
+        seek++;
+        word = TOK_SQT;
+    }
+
+    // STRING LITERALS
+    else if(*seek == '"') {
+        seek++;
+        str_len = 0;
+        while(*seek != '"' && *seek != '\0') {
+            uint8_t c = read_b_char();
+            if(str_len >= MAX_STR - 1) { fprintf(stderr, "String literal too long\n"); exit(1); }
+            str_buf[str_len++] = (char)c;
+        }
+        if(*seek != '"') { fprintf(stderr, "Unterminated string literal\n"); exit(1); }
+        seek++;
+        word = TOK_STR;
+    }
 
     // ARITHMETIC OPERATORS
     else if(*seek == '+') { word = TOK_PLUS; seek++; }
@@ -174,14 +229,13 @@ static void add_var(bool is_extrn) {
     var_count++;
 }
 
-// USES CURRENT tok_str AS VARIABLE NAME, RETURNS TABLE INDEX
-static int find_var_idx(void) {
+static int find_var_idx(const char *name) {
     int i = 0;
     while(i < var_count) {
-        if(strncmp(var_names[i], tok_str, strlen(tok_str) + 1) == 0) { return i; }
+        if(strncmp(var_names[i], name, strlen(name) + 1) == 0) { return i; }
         i++;
     }
-    fprintf(stderr, "Unknown variable '%s'\n", tok_str); exit(1);
+    fprintf(stderr, "Unknown variable '%s'\n", name); exit(1);
 }
 
 static void clear_stack(void) { var_count = 0; auto_count = 0; } // DOES NOT CLEAR THE MEMORY
@@ -210,6 +264,8 @@ static const char *tok_name(uint32_t t) {
         case TOK_IF: return "if";
         case TOK_ELSE: return "else";
         case TOK_WHILE: return "while";
+        case TOK_SQT: return "character constant";
+        case TOK_STR: return "string";
     }
 
     buf[0] = (char)t; // PUNCTUATORS ARE THEIR OWN ASCII CODE
@@ -341,10 +397,27 @@ static void parse_factor(void) {
         expect_token(TOK_IDENT);
         if(tok == TOK_LPAREN) { emit_call(name); }
         else {
-            int idx = find_var_idx();
+            int idx = find_var_idx(name);
             if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", var_names[idx]);
             else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]);         
         }
+    }
+    else if(tok == TOK_SQT) {
+        fprintf(out, "\tmovq $%llu, %%rax\n", (unsigned long long)tok_val);
+        expect_token(TOK_SQT);
+    }
+    else if(tok == TOK_STR) {
+        // EMIT NULL-TERMINATED BYTES IN .rodata AND LOAD ADDRESS
+        int i = 0;
+        int str_lbl = new_label();
+        fprintf(out, "\t.section .rodata\n.L%d:\n\t.byte ", str_lbl);
+        while(i < str_len) {
+            fprintf(out, "%d, ", (unsigned char)str_buf[i]);
+            i++;
+        }
+        fprintf(out, "0\n\t.text\n");
+        fprintf(out, "\tleaq .L%d(%%rip), %%rax\n", str_lbl);
+        expect_token(TOK_STR);
     }
     else {
         fprintf(stderr, "Expected expression, got token %s\n", tok_name(tok)); exit(1);
@@ -392,9 +465,9 @@ static void parse_bitwise_and(void) {
     parse_comparison();
     while(tok == TOK_AND) {
         expect_token(TOK_AND);
-        fprintf(out, "\t pushq %%rax\n");
+        fprintf(out, "\tpushq %%rax\n");
         parse_comparison();
-        fprintf(out, "movq %%rax, %%rcx\n\tpopq %%rax\n");
+        fprintf(out, "\tmovq %%rax, %%rcx\n\tpopq %%rax\n");
         emit_binoper(TOK_AND);
     }
 }
@@ -451,7 +524,7 @@ static void parse_statement(void) {
             expect_token(TOK_SEMICOLON);
         }
         else {
-            int idx = find_var_idx();
+            int idx = find_var_idx(name);
             expect_token(TOK_EQUALS);
             bitwise();
             if(var_is_extrn[idx]) { fprintf(out, "\tmovq %%rax, %s(%%rip)\n", var_names[idx]); }

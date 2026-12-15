@@ -48,6 +48,13 @@ $tests = [ordered]@{
     "44_and_or_precedence.b" = 6
     "45_cmp_and_or_prec.b" = 1
     "46_combined_expr.b" = 15
+    "47_char_literal.b" = 90
+    "48_char_multibyte.b" = 131
+    "49_char_escapes.b" = 199
+    "50_string_strlen.b" = 11
+    "51_string_escapes.b" = 12
+    "52_string_printf.b" = 9
+
 }
 
 $passed = 0
