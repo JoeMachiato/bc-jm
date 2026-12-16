@@ -54,7 +54,12 @@ $tests = [ordered]@{
     "50_string_strlen.b" = 11
     "51_string_escapes.b" = 12
     "52_string_printf.b" = 9
-
+    "53_auto_multi.b" = 30
+    "54_auto_multi_and_params.b" = 25
+    "55_extrn_multi.b" = 37
+    "56_extrn_funcs_multi.b" = 9
+    "57_empty_return.b" = 17
+    "58_empty_return_loop.b" = 6
 }
 
 $passed = 0

@@ -530,6 +530,11 @@ static void parse_statement(void) {
     }
     else if(tok == TOK_RETURN) {
         expect_token(TOK_RETURN);
+        if(tok == TOK_SEMICOLON) {
+            expect_token(TOK_SEMICOLON);
+            fprintf(out, "\tjmp .L%d\n", return_lbl);
+            return;
+        }
         expect_token(TOK_LPAREN);
         bitwise();
         expect_token(TOK_RPAREN);
@@ -540,12 +545,22 @@ static void parse_statement(void) {
         expect_token(TOK_EXTRN);
         if(tok == TOK_IDENT) add_var(true);
         expect_token(TOK_IDENT);
+        while(tok == TOK_COMMA) {
+            expect_token(TOK_COMMA);
+            if(tok == TOK_IDENT) add_var(true);
+            expect_token(TOK_IDENT);
+        }
         expect_token(TOK_SEMICOLON);        
     }
     else if(tok == TOK_AUTO) {
         expect_token(TOK_AUTO);
         if(tok == TOK_IDENT) add_var(false);
         expect_token(TOK_IDENT);
+        while(tok == TOK_COMMA) {
+            expect_token(TOK_COMMA);
+            if(tok == TOK_IDENT) add_var(false);
+            expect_token(TOK_IDENT);
+        }
         expect_token(TOK_SEMICOLON);
     }
     else if(tok == TOK_IDENT) {
