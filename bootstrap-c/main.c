@@ -788,6 +788,9 @@ static void parse_toplevel(void) {
 }
 
 static void parse_program(void) {
+    // BYTE HELPERS FOR SELF-HOSTING (WINDOWS X64 ABI: %rcx=s, %rdx=i, %r8=c)
+    fprintf(out, "\t.text\n\t.globl b_char\nb_char:\n\tmovzbq (%%rcx, %%rdx, 1), %%rax\n\tret\n");
+    fprintf(out, "\t.globl b_lchar\nb_lchar:\n\tmovb %%r8b, (%%rcx, %%rdx, 1)\n\tmovzbq %%r8b, %%rax\n\tret\n");
     next_token();
     while(tok != TOK_EOF) { parse_toplevel(); }
 }

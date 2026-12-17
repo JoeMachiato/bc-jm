@@ -71,6 +71,12 @@ $tests = [ordered]@{
     "67_vec_pass_to_func.b" = 30
     "68_vec_elem_addr.b" = 55
     "69_vec_of_ptrs.b" = 60
+    "70_byte_helpers.b" = 70
+    "71_quicksort.b" = 119
+    "72_mini_lexer_eval.b" = 81
+    "73_symbol_table.b" = 105
+    "74_linked_list_heap.b" = 100
+    "75_file_io_roundtrip.b" = 131
 }
 
 $passed = 0
