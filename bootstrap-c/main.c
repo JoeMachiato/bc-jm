@@ -32,6 +32,8 @@
 #define TOK_RPAREN ')'
 #define TOK_LBRACE '{'
 #define TOK_RBRACE '}'
+#define TOK_LBRACK '['
+#define TOK_RBRACK ']'
 #define TOK_EQUALS '='
 #define TOK_PLUS '+'
 #define TOK_MINUS '-'
@@ -127,6 +129,8 @@ static inline uint32_t tokenize(void) {
     else if(*seek == ')') { word = TOK_RPAREN; seek++; }
     else if(*seek == '{') { word = TOK_LBRACE; seek++; }
     else if(*seek == '}') { word = TOK_RBRACE; seek++; }
+    else if(*seek == '[') { word = TOK_LBRACK; seek++; }
+    else if(*seek == ']') { word = TOK_RBRACK; seek++; }
 
     // CHARACTER CONSTANTS (UP TO 8 CHARS PER 64-BIT WORD)
     else if(*seek == '\'') {
@@ -207,7 +211,7 @@ static int var_offset[MAX_VARS];
 static int var_count = 0;
 static int auto_count = 0;
 static int label_id = 0;
-static int stack_depth = 0;
+static int stack_depth = 0; // TRACKS 8B PUSHES FOR 16B %rsp ALIGNMENT IN CALLS
 
 // USES CURRENT tok_str AS VARIABLE NAME
 static void add_var(bool is_extrn) {
@@ -226,7 +230,10 @@ static void add_var(bool is_extrn) {
     // EXTRN: NO STACK SLOT, AUTO: 8 BYTES BELOW FRAME POINTER (COUNTED BY AUTO_COUNT)
     var_is_extrn[var_count] = is_extrn;
     if(is_extrn) { var_offset[var_count] = 0; }
-    else { var_offset[var_count] = -(++auto_count) * 8; }
+    else { 
+        if(auto_count >= MAX_VARS) { fprintf(stderr, "Too many local stack slots\n"); exit(1); }
+        var_offset[var_count] = -(++auto_count) * 8; 
+    }
     var_count++;
 }
 
@@ -435,8 +442,52 @@ static void parse_factor(void) {
         fprintf(out, "\tleaq .L%d(%%rip), %%rax\n", str_lbl);
         expect_token(TOK_STR);
     }
+    else if(tok == TOK_STAR) {
+        expect_token(TOK_STAR);
+        parse_factor();
+        fprintf(out, "\tmovq (%%rax), %%rax\n");
+    }
+    else if(tok == TOK_AND) {
+        expect_token(TOK_AND);
+        char name[MAX_IDENT];
+        strncpy(name, tok_str, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+        expect_token(TOK_IDENT);
+        int idx = find_var_idx(name);
+
+        if(tok == TOK_LBRACK) {
+            if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", var_names[idx]);
+            else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]);
+
+            while(tok == TOK_LBRACK) {
+                expect_token(TOK_LBRACK);
+                emit_push("%rax");
+                bitwise();
+                expect_token(TOK_RBRACK);
+                emit_pop("%rcx");
+                if(tok == TOK_LBRACK) {
+                    fprintf(out, "\tmovq (%%rcx, %%rax, 8), %%rax\n");
+                } else {
+                    fprintf(out, "\tleaq (%%rcx, %%rax, 8), %%rax\n");
+                }
+            }
+        }
+        else {
+            if(var_is_extrn[idx]) fprintf(out, "\tleaq %s(%%rip), %%rax\n", var_names[idx]);
+            else fprintf(out, "\tleaq %d(%%rbp), %%rax\n", var_offset[idx]);
+        }
+    }
     else {
         fprintf(stderr, "Expected expression, got token %s\n", tok_name(tok)); exit(1);
+    }
+    // POSTFIX SUBSCRIPT: BASE[IDX] -> *(BASE + IDX * 8)
+    while(tok == TOK_LBRACK) {
+        expect_token(TOK_LBRACK);
+        emit_push("%rax");
+        bitwise();
+        expect_token(TOK_RBRACK);
+        emit_pop("%rcx");
+        fprintf(out, "\tmovq (%%rcx, %%rax, 8), %%rax\n");
     }
 }
 
@@ -489,7 +540,7 @@ static void parse_equality(void) {
         parse_comparison();
         fprintf(out, "\tmovq %%rax, %%rcx\n");
         emit_pop("%rax");
-         emit_binoper(oper);
+        emit_binoper(oper);
     }
 }
 
@@ -554,13 +605,41 @@ static void parse_statement(void) {
     }
     else if(tok == TOK_AUTO) {
         expect_token(TOK_AUTO);
-        if(tok == TOK_IDENT) add_var(false);
-        expect_token(TOK_IDENT);
-        while(tok == TOK_COMMA) {
-            expect_token(TOK_COMMA);
-            if(tok == TOK_IDENT) add_var(false);
+        while(true) {
+            if (tok == TOK_IDENT) 
+                add_var(false);
             expect_token(TOK_IDENT);
+            int var_idx = var_count - 1;
+            if(tok == TOK_LBRACK) {
+                // B VECTOR: ALLOCATE N WORDS ON STACK AND STORE BASE POINTER IN VAR SLOT
+                expect_token(TOK_LBRACK);
+                if (tok != TOK_NUM || tok_val == 0 || tok_val > MAX_VARS) {
+                    fprintf(stderr, "Invalid array size\n"); exit(1);
+                }
+                int count = (unsigned long long)tok_val;
+                expect_token(TOK_NUM);
+                expect_token(TOK_RBRACK);
+                if (auto_count + count > MAX_VARS) {
+                    fprintf(stderr, "Too many local variables/array elements\n"); exit(1);
+                }
+                auto_count += count;
+                int data_offset = -auto_count * 8;
+                fprintf(out, "\tleaq %d(%%rbp), %%rax\n", data_offset);
+                fprintf(out, "\tmovq %%rax, %d(%%rbp)\n", var_offset[var_idx]);
+            }
+            if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
+            else { break; }
         }
+        expect_token(TOK_SEMICOLON);
+    }
+    else if(tok == TOK_STAR) {
+        expect_token(TOK_STAR);
+        parse_factor();
+        emit_push("%rax");
+        expect_token(TOK_EQUALS);
+        bitwise();
+        emit_pop("%rcx");
+        fprintf(out, "\tmovq %%rax, (%%rcx)\n");
         expect_token(TOK_SEMICOLON);
     }
     else if(tok == TOK_IDENT) {
@@ -570,6 +649,30 @@ static void parse_statement(void) {
         expect_token(TOK_IDENT);
         if(tok == TOK_LPAREN) {
             emit_call(name);
+            expect_token(TOK_SEMICOLON);
+        }
+        else if(tok == TOK_LBRACK) {
+            int idx = find_var_idx(name);
+            if(var_is_extrn[idx]) fprintf(out, "\tmovq %s(%%rip), %%rax\n", var_names[idx]);
+            else fprintf(out, "\tmovq %d(%%rbp), %%rax\n", var_offset[idx]);
+
+            while(tok == TOK_LBRACK) {
+                expect_token(TOK_LBRACK);
+                emit_push("%rax");
+                bitwise();
+                expect_token(TOK_RBRACK);
+                emit_pop("%rcx");
+                if(tok == TOK_LBRACK) {
+                    fprintf(out, "\tmovq (%%rcx, %%rax, 8), %%rax\n");
+                } else {
+                    fprintf(out, "\tleaq (%%rcx, %%rax, 8), %%rax\n");
+                }
+            }
+            emit_push("%rax");
+            expect_token(TOK_EQUALS);
+            bitwise();
+            emit_pop("%rcx");
+            fprintf(out, "\tmovq %%rax, (%%rcx)\n");
             expect_token(TOK_SEMICOLON);
         }
         else {
@@ -667,8 +770,19 @@ static void parse_toplevel(void) {
         expect_token(TOK_NUM);
         expect_token(TOK_SEMICOLON);
     }
+    else if(tok == TOK_LBRACK) {
+        // B GLOBAL VECTOR: POINTER WORD FOLLOWED BY ZEROED ELEMENT STORAGE
+        expect_token(TOK_LBRACK);
+        if(tok != TOK_NUM || tok_val == 0) { fprintf(stderr, "Invalid global array size\n"); exit(1); }
+        uint64_t count = tok_val;
+        expect_token(TOK_NUM);
+        expect_token(TOK_RBRACK);
+        expect_token(TOK_SEMICOLON);
+        int data_lbl = new_label();
+        fprintf(out, "\t.data\n\t.globl %s\n%s:\n\t.quad .L%d\n.L%d:\n\t.zero %llu\n", name, name, data_lbl, data_lbl, (unsigned long long)(count * 8));
+    }
     else {
-        fprintf(stderr, "Expected ( or number after %s, got token %s\n", name, tok_name(tok));
+        fprintf(stderr, "Expected (, [, or number after %s, got token %s\n", name, tok_name(tok));
         exit(1);
     }
 }

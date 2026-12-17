@@ -60,6 +60,17 @@ $tests = [ordered]@{
     "56_extrn_funcs_multi.b" = 9
     "57_empty_return.b" = 17
     "58_empty_return_loop.b" = 6
+    "59_ptr_read_write.b" = 60
+    "60_ptr_swap.b" = 113
+    "61_ptr_double.b" = 67
+    "62_ptr_global.b" = 50
+    "63_ptr_expr_rhs.b" = 27
+    "64_vec_auto.b" = 54
+    "65_vec_global.b" = 45
+    "66_vec_expr_index.b" = 37
+    "67_vec_pass_to_func.b" = 30
+    "68_vec_elem_addr.b" = 55
+    "69_vec_of_ptrs.b" = 60
 }
 
 $passed = 0
