@@ -825,7 +825,9 @@ static void compile_asm(const char *asm_path, const char *out_path) {
 // --------------------------------------------------
 // MAIN
 int main(int argc, char **argv) {
-    if(argc < 2) { fprintf(stderr, "Usage: %s file.b\n", argv[0]); return(1); }
+    if(argc < 2) { fprintf(stderr, "Usage: %s file.b [out.exe]\n", argv[0]); return(1); }
+
+    const char *out_exe = (argc >= 3) ? argv[2] : "out.exe";
 
     char *src = read_file(argv[1]);
     seek = src;
@@ -835,7 +837,7 @@ int main(int argc, char **argv) {
     parse_program();
 
     fclose(out);
-    compile_asm("out.s", "out.exe");
+    compile_asm("out.s", out_exe);
     free(src);
     // if (remove("out.s") != 0) { fprintf(stderr, "Remove of out.s failed\n"); }
 
