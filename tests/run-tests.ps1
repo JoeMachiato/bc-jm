@@ -1,5 +1,12 @@
-$compiler = ".\a.exe"
-$testsDir = "..\tests"
+param(
+    [string]$Compiler = (Join-Path $PSScriptRoot "..\build\bc.exe")
+)
+
+$testsDir = $PSScriptRoot
+$workDir  = Join-Path $PSScriptRoot "..\build\_tmp"
+
+if (-not (Test-Path $Compiler)) { Write-Host "Not found: $Compiler" -ForegroundColor Red; exit 1 }
+$compilerPath = (Resolve-Path $Compiler).Path
 
 $tests = [ordered]@{
     "01_return.b" = 42
@@ -82,34 +89,42 @@ $tests = [ordered]@{
 $passed = 0
 $failed = 0
 
-foreach ($name in $tests.Keys) {
-    $expected = $tests[$name]
-    $path = Join-Path $testsDir $name
+New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+Push-Location $workDir
+try {
+    foreach ($name in $tests.Keys) {
+        $expected = $tests[$name]
+        $path = Join-Path $testsDir $name
 
-    Remove-Item out.s, out.exe -ErrorAction SilentlyContinue
+        Remove-Item out.s, out.exe -ErrorAction SilentlyContinue
 
-    if (-not (Test-Path $path)) {
-        Write-Host "SKIP  $name (file not found)" -ForegroundColor Yellow
-        continue
+        if (-not (Test-Path $path)) {
+            Write-Host "SKIP  $name (file not found)" -ForegroundColor Yellow
+            continue
+        }
+
+        & $compilerPath $path 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path out.exe)) {
+            Write-Host "FAIL  $name (compilation failed)" -ForegroundColor Red
+            $failed++
+            continue
+        }
+
+        & .\out.exe
+        $actual = $LASTEXITCODE
+
+        if ($actual -eq $expected) {
+            Write-Host "PASS  $name" -ForegroundColor Green
+            $passed++
+        } else {
+            Write-Host "FAIL  $name (expected $expected, got $actual)" -ForegroundColor Red
+            $failed++
+        }
     }
-
-    & $compiler $path 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path out.exe)) {
-        Write-Host "FAIL  $name (compilation failed)" -ForegroundColor Red
-        $failed++
-        continue
-    }
-
-    & .\out.exe
-    $actual = $LASTEXITCODE
-
-    if ($actual -eq $expected) {
-        Write-Host "PASS  $name" -ForegroundColor Green
-        $passed++
-    } else {
-        Write-Host "FAIL  $name (expected $expected, got $actual)" -ForegroundColor Red
-        $failed++
-    }
+}
+finally {
+    Pop-Location
+    Remove-Item $workDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ""
