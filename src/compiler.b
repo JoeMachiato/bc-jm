@@ -22,6 +22,8 @@ TOK_GE 264; /* >= */
 TOK_IF 265;
 TOK_ELSE 266;
 TOK_WHILE 267;
+TOK_SHL 268;
+TOK_SHR 269;
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -110,6 +112,7 @@ tokenize() {
     extrn TOK_EQUALS, TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH;
     extrn TOK_PERCENT, TOK_LT, TOK_GT, TOK_NOT, TOK_OR, TOK_AND;
     extrn TOK_SQT, TOK_STR;
+    extrn TOK_SHL, TOK_SHR;
     extrn b_char, b_lchar, read_b_char, strncmp, strlen, printf, exit;
     auto word, c, c1, i, chars, skipping, in_comment, base, max_digit;
 
@@ -237,7 +240,7 @@ tokenize() {
     else if(c == 47) { word = TOK_SLASH; seek = seek + 1; } /* '/' */
     else if(c == 37) { word = TOK_PERCENT; seek = seek + 1; } /* '%' */
 
-    /* ASSIGNMENT AND COMPARISON OPERATORS */
+    /* ASSIGNMENT AND COMPARISON OPERATORS AND BITWISE SHIFT OPERATORS */
     else if(c == 61) { /* '=' */
         if(b_char(seek, 1) == 61) { word = TOK_EQ; seek = seek + 2; }
         else { word = TOK_EQUALS; seek = seek + 1; }
@@ -248,10 +251,12 @@ tokenize() {
     }
     else if(c == 60) { /* '<' */
         if(b_char(seek, 1) == 61) { word = TOK_LE; seek = seek + 2; }
+        else if(b_char(seek, 1) == 60) { word = TOK_SHL; seek = seek + 2; }
         else { word = TOK_LT; seek = seek + 1; }
     }
     else if(c == 62) { /* '>' */
         if(b_char(seek, 1) == 61) { word = TOK_GE; seek = seek + 2; }
+        else if(b_char(seek, 1) == 62) { word = TOK_SHR; seek = seek + 2; }
         else { word = TOK_GT; seek = seek + 1; }
     }
 
@@ -361,7 +366,7 @@ emit_pop(reg) {
 tok_name(t) {
     extrn tok_name_buf, b_lchar;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
-    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE;
+    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_SQT, TOK_STR;
 
     if(t == TOK_EOF) { return("EOF"); }
@@ -375,6 +380,8 @@ tok_name(t) {
     if(t == TOK_NEQ) { return("!="); }
     if(t == TOK_LE) { return("<="); }
     if(t == TOK_GE) { return(">="); }
+    if(t == TOK_SHL) { return("<<"); }
+    if(t == TOK_SHR) { return(">>"); }
     if(t == TOK_IF) { return("if"); }
     if(t == TOK_ELSE) { return("else"); }
     if(t == TOK_WHILE) { return("while"); }
@@ -400,7 +407,7 @@ expect_token(e) {
 emit_binoper(oper) {
     extrn out, fprintf, printf, exit, tok_name;
     extrn TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_PERCENT;
-    extrn TOK_EQ, TOK_NEQ, TOK_LT, TOK_GT, TOK_LE, TOK_GE;
+    extrn TOK_EQ, TOK_NEQ, TOK_LT, TOK_GT, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR;
     extrn TOK_AND, TOK_OR;
 
     if(oper == TOK_PLUS) {
@@ -442,6 +449,12 @@ emit_binoper(oper) {
     }
     else if(oper == TOK_OR) {
         fprintf(out, "*torq %%rcx, %%rax*n");
+    }
+    else if(oper == TOK_SHL) {
+        fprintf(out, "*tshlq %%cl, %%rax*n");
+    }
+    else if(oper == TOK_SHR) {
+        fprintf(out, "*tsarq %%cl, %%rax*n");
     }
     else {
         printf("Unknown operator %s*n", tok_name(oper)); exit(1);
@@ -650,18 +663,35 @@ parse_expression() {
     }
 }
 
-/* EVALUATES EXPRESSION AND LEAVES RESULT IN %rax */
-parse_comparison() {
-    extrn tok, TOK_LT, TOK_GT, TOK_LE, TOK_GE;
+parse_shift() {
+    extrn tok, TOK_SHL, TOK_SHR;
     extrn out, fprintf, parse_expression, expect_token, emit_push, emit_pop, emit_binoper;
     auto oper;
 
     parse_expression();
-    while (tok == TOK_LT | tok == TOK_GT | tok == TOK_LE | tok == TOK_GE) {
+    while(tok == TOK_SHL | tok == TOK_SHR) {
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
         parse_expression();
+        fprintf(out, "*tmovq %%rax, %%rcx*n");
+        emit_pop("%rax");
+        emit_binoper(oper);
+    }
+}
+
+/* EVALUATES EXPRESSION AND LEAVES RESULT IN %rax */
+parse_comparison() {
+    extrn tok, TOK_LT, TOK_GT, TOK_LE, TOK_GE;
+    extrn out, fprintf, parse_shift, expect_token, emit_push, emit_pop, emit_binoper;
+    auto oper;
+
+    parse_shift();
+    while (tok == TOK_LT | tok == TOK_GT | tok == TOK_LE | tok == TOK_GE) {
+        oper = tok;
+        expect_token(oper);
+        emit_push("%rax");
+        parse_shift();
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);

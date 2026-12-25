@@ -86,6 +86,7 @@ $tests = [ordered]@{
     "75_file_io_roundtrip.b" = 131
     "76_func_many_args.b" = 118
     "77_octal_and_dots.b" = 149
+    "78_bitwise_shifts.b" = 113
 }
 
 $passed = 0
