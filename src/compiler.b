@@ -70,6 +70,7 @@ stack_depth 0; /* TRACKS 8B PUSHES FOR 16B %rsp ALIGNMENT IN CALLS */
 /* PARSER & CODE GENERATION */
 out 0; /* OUTPUT ASM FILE HANDLE */
 return_lbl 0; /* EPILOGUE TARGET FOR ALL RETURNS IN CURRENT FUNCTION */
+sym_buf[16]; /* MANGLED ASM SYMBOL BUFFER (128B) */
 
 
 /* -------------------------------------------------- */
@@ -110,7 +111,7 @@ tokenize() {
     extrn TOK_PERCENT, TOK_LT, TOK_GT, TOK_NOT, TOK_OR, TOK_AND;
     extrn TOK_SQT, TOK_STR;
     extrn b_char, b_lchar, read_b_char, strncmp, strlen, printf, exit;
-    auto word, c, c1, i, chars, skipping, in_comment;
+    auto word, c, c1, i, chars, skipping, in_comment, base, max_digit;
 
     skipping = 1;
     while(skipping) {
@@ -143,21 +144,25 @@ tokenize() {
     c = b_char(seek, 0);
     if(c == 0) { word = TOK_EOF; } /* END OF STRING */
 
-    /* NUMBERS */
+    /* NUMBERS (DECIMAL OR OCTAL IF LEADING 0) */
     else if(c >= 48 & c <= 57) { /* '0'..'9' */
         tok_val = 0;
-        while(c >= 48 & c <= 57) {
-            tok_val = tok_val * 10 + (c - 48);
+        base = 10;
+        max_digit = 57; /* 9 */
+        if(c == 48) { base = 8; max_digit = 55; } /* OCTAL '0'..'7' */
+        while(c >= 48 & c <= max_digit) {
+            tok_val = tok_val * base + (c - 48);
             seek = seek + 1;
             c = b_char(seek, 0);
         }
+        if(base == 8 & (c == 56 | c == 57)) { printf("Invalid octal digit '%c'*n", c); exit(1); } /* 8 OR 9 IN OCTAL */
         word = TOK_NUM;
     }
 
     /* LETTERS IN ASCII */
-    else if((c >= 97 & c <= 122) | (c >= 65 & c <= 90) | c == 95) { /* 'a'..'z', 'A'..'Z', '_' */
+    else if((c >= 97 & c <= 122) | (c >= 65 & c <= 90) | c == 95 | c == 46 ) { /* 'a'..'z', 'A'..'Z', '_' '.' */
         i = 0;
-        while((c >= 97 & c <= 122) | (c >= 65 & c <= 90) | (c >= 48 & c <= 57) | c == 95) {
+        while((c >= 97 & c <= 122) | (c >= 65 & c <= 90) | (c >= 48 & c <= 57) | c == 95 | c == 46 ) {
             if(i < MAX_IDENT - 1) {
                 b_lchar(tok_str, i, c);
                 i = i + 1;
@@ -331,6 +336,16 @@ new_label() {
 
 /* -------------------------------------------------- */
 /* PARSER & CODE GENERATION */
+asm_sym(name) {
+    extrn sym_buf, b_char, sprintf;
+
+    if (b_char(name, 0) == 46) { /* STARTS WITH '.' */
+        sprintf(sym_buf, "_b_%s", name);
+        return(sym_buf);
+    }
+    return(name);
+}
+
 emit_push(reg) {
     extrn out, fprintf, stack_depth;
     fprintf(out, "*tpushq %s*n", reg);
@@ -468,7 +483,7 @@ emit_call(name) {
         else { pad = 32; }
 
         fprintf(out, "*tsubq $%d, %%rsp*n", pad);
-        fprintf(out, "*tcall %s*n", name);
+        fprintf(out, "*tcall %s*n", asm_sym(name));
         fprintf(out, "*taddq $%d, %%rsp*n", pad);
     }
     else {
@@ -491,7 +506,7 @@ emit_call(name) {
         i = 0;
         while(i < 4) { fprintf(out, "*tmovq %lld(%%rsp), %s*n", frame_bytes + (argc - 1 - i) * 8, args_registers[i]); i = i + 1; }
         
-        fprintf(out, "*tcall %s*n", name);
+        fprintf(out, "*tcall %s*n", asm_sym(name));
         fprintf(out, "*taddq $%lld, %%rsp*n", frame_bytes + argc * 8);
         stack_depth = stack_depth - argc;
     }
@@ -530,7 +545,7 @@ parse_factor() {
         else {
             auto idx;
             idx = find_var_idx(name);
-            if(var_is_extrn[idx]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", var_names + idx * MAX_IDENT);
+            if(var_is_extrn[idx]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
             else fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[idx]);         
         }
     }
@@ -566,7 +581,7 @@ parse_factor() {
         idx1 = find_var_idx(name1);
 
         if(tok == TOK_LBRACK) {
-            if(var_is_extrn[idx1]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", var_names + idx1 * MAX_IDENT);
+            if(var_is_extrn[idx1]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx1 * MAX_IDENT));
             else fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[idx1]);
 
             while(tok == TOK_LBRACK) {
@@ -583,7 +598,7 @@ parse_factor() {
             }
         }
         else {
-            if(var_is_extrn[idx1]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", var_names + idx1 * MAX_IDENT);
+            if(var_is_extrn[idx1]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", asm_sym(var_names + idx1 * MAX_IDENT));
             else fprintf(out, "*tleaq %d(%%rbp), %%rax*n", var_offset[idx1]);
         }
     }
@@ -799,7 +814,7 @@ parse_statement() {
         else if (tok == TOK_LBRACK) {
             idx = find_var_idx(name);
             if (var_is_extrn[idx]) {
-                fprintf(out, "*tmovq %s(%%rip), %%rax*n", var_names + idx * MAX_IDENT);
+                fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
             } else {
                 fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", var_offset[idx]);
             }
@@ -828,7 +843,7 @@ parse_statement() {
             expect_token(TOK_EQUALS);
             bitwise();
             if (var_is_extrn[idx]) {
-                fprintf(out, "*tmovq %%rax, %s(%%rip)*n", var_names + idx * MAX_IDENT);
+                fprintf(out, "*tmovq %%rax, %s(%%rip)*n", asm_sym(var_names + idx * MAX_IDENT));
             } else {
                 fprintf(out, "*tmovq %%rax, %lld(%%rbp)*n", var_offset[idx]);
             }
@@ -928,20 +943,21 @@ parse_function() {
 parse_toplevel() {
     extrn tok, tok_str, tok_val, TOK_IDENT, TOK_LPAREN, TOK_NUM, TOK_SEMICOLON, TOK_LBRACK, TOK_RBRACK;
     extrn out, strcpy, expect_token, parse_function, new_label, fprintf, printf, tok_name, exit;
-    auto name[8], count, data_lbl; /* 8 WORDS = 64 BYTES (MAX_IDENT) */
+    auto name[8], count, data_lbl, s; /* 8 WORDS = 64 BYTES (MAX_IDENT) */
 
     strcpy(name, tok_str);
     expect_token(TOK_IDENT);
+    s = asm_sym(name);
 
     if (tok == TOK_LPAREN) {
         /* FUNCTION */
-        fprintf(out, "*t.text*n*t.globl %s*n%s:*n", name, name);
+        fprintf(out, "*t.text*n*t.globl %s*n%s:*n", s, s);
         /* PROLOGUE: 2048B (MAX_VARS * 8, 16B ALIGNED); SHADOW SPACE ALLOCATED PER CALL */
         fprintf(out, "*tpushq %%rbp*n*tmovq %%rsp, %%rbp*n*tsubq $2048, %%rsp*n");
         parse_function();
     }
     else if (tok == TOK_NUM) {
-        fprintf(out, "*t.data*n*t.globl %s*n%s:*n", name, name);
+        fprintf(out, "*t.data*n*t.globl %s*n%s:*n", s, s);
         fprintf(out, "*t.quad %llu*n", tok_val);
         expect_token(TOK_NUM);
         expect_token(TOK_SEMICOLON);
@@ -958,7 +974,7 @@ parse_toplevel() {
         expect_token(TOK_RBRACK);
         expect_token(TOK_SEMICOLON);
         data_lbl = new_label();
-        fprintf(out, "*t.data*n*t.globl %s*n%s:*n", name, name);
+        fprintf(out, "*t.data*n*t.globl %s*n%s:*n", s, s);
         fprintf(out, "*t.quad .L%lld*n.L%lld:*n", data_lbl, data_lbl);
         fprintf(out, "*t.zero %llu*n", count * 8);
     }

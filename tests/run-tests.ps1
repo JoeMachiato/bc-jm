@@ -85,6 +85,7 @@ $tests = [ordered]@{
     "74_linked_list_heap.b" = 100
     "75_file_io_roundtrip.b" = 131
     "76_func_many_args.b" = 118
+    "77_octal_and_dots.b" = 149
 }
 
 $passed = 0
