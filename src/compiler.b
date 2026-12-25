@@ -22,8 +22,8 @@ TOK_GE 264; /* >= */
 TOK_IF 265;
 TOK_ELSE 266;
 TOK_WHILE 267;
-TOK_SHL 268;
-TOK_SHR 269;
+TOK_SHL 268; /* << */
+TOK_SHR 269; /* >> */
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -260,7 +260,7 @@ tokenize() {
         else { word = TOK_GT; seek = seek + 1; }
     }
 
-    /* LOGICAL OPERATORS */
+    /* BITWISE & ADDRESS-OF OPERATORS */
     else if(c == 124) { word = TOK_OR; seek = seek + 1; } /* '|' */
     else if(c == 38) { word = TOK_AND; seek = seek + 1; } /* '&' */
 
@@ -298,7 +298,7 @@ add_var(is_extrn) {
 
     slot = var_names + var_count * MAX_IDENT;
     strncpy(slot, tok_str, MAX_IDENT - 1);
-    b_lchar(slot, MAX_IDENT - 1, 0); /* '\0' */
+    b_lchar(slot, MAX_IDENT - 1, 0); /* '*0' */
 
     /* EXTRN: NO STACK SLOT, AUTO: 8 BYTES BELOW FRAME POINTER (COUNTED BY AUTO_COUNT) */
     var_is_extrn[var_count] = is_extrn;
@@ -324,6 +324,20 @@ find_var_idx(name) {
     printf("Unknown variable '%s'*n", name); exit(1);
 }
 
+/* RETURNS LOCAL/PARAM INDEX OR -1 (DISTINGUISHES INDIRECT VS DIRECT CALLS) */
+find_local_idx(name) {
+    extrn var_count, var_names, var_is_extrn, MAX_IDENT, strncmp;
+    auto i;
+    i = 0;
+    while (i < var_count) {
+        if (var_is_extrn[i] == 0) {
+            if (strncmp(var_names + i * MAX_IDENT, name, MAX_IDENT) == 0) { return(i); }
+        }
+        i = i + 1;
+    }
+    return(-1);
+}
+
 clear_stack() { /* DOES NOT CLEAR THE MEMORY */
     extrn var_count, auto_count, stack_depth;
     var_count = 0;
@@ -341,7 +355,8 @@ new_label() {
 
 /* -------------------------------------------------- */
 /* PARSER & CODE GENERATION */
-asm_sym(name) {
+/* PREFIX LEADING '.' WITH _b_ TO AVOID GAS LOCATION COUNTER / .L* COLLISIONS */
+asm_sym(name) { 
     extrn sym_buf, b_char, sprintf;
 
     if (b_char(name, 0) == 46) { /* STARTS WITH '.' */
@@ -461,6 +476,7 @@ emit_binoper(oper) {
     }
 }
 
+/* IF name == 0: INDIRECT CALL VIA FUNCTION POINTER IN %rax */
 emit_call(name) {
     extrn tok, out, expect_token, bitwise, emit_push, emit_pop, stack_depth, printf, fprintf, exit;
     extrn TOK_LPAREN, TOK_RPAREN, TOK_COMMA;
@@ -471,6 +487,8 @@ emit_call(name) {
     args_registers[2] = "%r8";
     args_registers[3] = "%r9";
     argc = 0;
+
+    if(name == 0) { emit_push("%rax"); }
 
     expect_token(TOK_LPAREN);
     if(tok != TOK_RPAREN) {
@@ -491,12 +509,14 @@ emit_call(name) {
             emit_pop(args_registers[i]);
             i = i - 1;
         }
+        if (name == 0) { emit_pop("%rax"); }
         /* 32B WINDOWS X64 SHADOW SPACE + 8B PAD IF %rsp IS MISALIGNED */
         if (stack_depth % 2 != 0) { pad = 40; } 
         else { pad = 32; }
 
         fprintf(out, "*tsubq $%d, %%rsp*n", pad);
-        fprintf(out, "*tcall %s*n", asm_sym(name));
+        if (name == 0) { fprintf(out, "*tcall **%%rax*n"); }
+        else { fprintf(out, "*tcall %s*n", asm_sym(name)); }
         fprintf(out, "*taddq $%d, %%rsp*n", pad);
     }
     else {
@@ -519,9 +539,17 @@ emit_call(name) {
         i = 0;
         while(i < 4) { fprintf(out, "*tmovq %lld(%%rsp), %s*n", frame_bytes + (argc - 1 - i) * 8, args_registers[i]); i = i + 1; }
         
-        fprintf(out, "*tcall %s*n", asm_sym(name));
-        fprintf(out, "*taddq $%lld, %%rsp*n", frame_bytes + argc * 8);
-        stack_depth = stack_depth - argc;
+        if (name == 0) {
+            fprintf(out, "*tmovq %lld(%%rsp), %%rax*n", frame_bytes + argc * 8);
+            fprintf(out, "*tcall **%%rax*n");
+            fprintf(out, "*taddq $%lld, %%rsp*n", frame_bytes + (argc + 1) * 8);
+            stack_depth = stack_depth - (argc + 1);
+        }
+        else {
+            fprintf(out, "*tcall %s*n", asm_sym(name));
+            fprintf(out, "*taddq $%lld, %%rsp*n", frame_bytes + argc * 8);
+            stack_depth = stack_depth - argc;
+        }
     }
 }
 
@@ -554,7 +582,14 @@ parse_factor() {
         strncpy(name, tok_str, MAX_IDENT - 1);
         b_lchar(name, MAX_IDENT - 1, 0);
         expect_token(TOK_IDENT);
-        if(tok == TOK_LPAREN) { emit_call(name); }
+        if(tok == TOK_LPAREN) { 
+            auto lidx;
+            lidx = find_local_idx(name);
+            if(lidx >= 0) {
+                fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[lidx]); emit_call(0);
+            }
+            else { emit_call(name); } 
+        }
         else {
             auto idx;
             idx = find_var_idx(name);
@@ -618,14 +653,17 @@ parse_factor() {
     else {
         printf("Expected expression, got token %s*n", tok_name(tok)); exit(1);
     }
-    /* POSTFIX SUBSCRIPT: BASE[IDX] -> *(BASE + IDX * 8) */
-    while(tok == TOK_LBRACK) {
-        expect_token(TOK_LBRACK);
-        emit_push("%rax");
-        bitwise();
-        expect_token(TOK_RBRACK);
-        emit_pop("%rcx");
-        fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
+    /* POSTFIX: BASE[IDX] -> *(BASE + IDX * 8) AND CALLEE(ARGS) */
+    while(tok == TOK_LBRACK | tok == TOK_LPAREN) {
+        if (tok == TOK_LBRACK) {
+            expect_token(TOK_LBRACK);
+            emit_push("%rax");
+            bitwise();
+            expect_token(TOK_RBRACK);
+            emit_pop("%rcx");
+            fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
+        }
+        else { emit_call(0); }
     }
 }
 
@@ -759,7 +797,7 @@ parse_statement() {
     extrn expect_token, fprintf, printf, exit, bitwise, add_var;
     extrn parse_factor, emit_push, emit_pop, emit_call, find_var_idx;
     extrn strncpy, b_lchar, new_label, tok_name;
-    auto var_idx, count, data_offset, name[8], idx, else_lbl, end_lbl, start_lbl, more;
+    auto var_idx, count, data_offset, name[8], idx, lidx, else_lbl, end_lbl, start_lbl, more;
 
     if (tok == TOK_LBRACE) {
         expect_token(TOK_LBRACE);
@@ -838,7 +876,12 @@ parse_statement() {
         b_lchar(name, MAX_IDENT - 1, 0);
         expect_token(TOK_IDENT);
         if (tok == TOK_LPAREN) {
-            emit_call(name);
+            lidx = find_local_idx(name);
+            if(lidx >= 0) {
+                fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", var_offset[lidx]); emit_call(0);
+            }
+            else { emit_call(name); }
+            while(tok == TOK_LPAREN) { emit_call(0); }
             expect_token(TOK_SEMICOLON);
         }
         else if (tok == TOK_LBRACK) {
@@ -855,18 +898,21 @@ parse_statement() {
                 bitwise();
                 expect_token(TOK_RBRACK);
                 emit_pop("%rcx");
-                if (tok == TOK_LBRACK) {
+                if (tok == TOK_LBRACK | tok == TOK_LPAREN) {
                     fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
                 } else {
                     fprintf(out, "*tleaq (%%rcx, %%rax, 8), %%rax*n");
                 }
             }
-            emit_push("%rax");
-            expect_token(TOK_EQUALS);
-            bitwise();
-            emit_pop("%rcx");
-            fprintf(out, "*tmovq %%rax, (%%rcx)*n");
-            expect_token(TOK_SEMICOLON);
+            if(tok == TOK_LPAREN) { while(tok == TOK_LPAREN) { emit_call(0); } expect_token(TOK_SEMICOLON); }
+            else {
+                emit_push("%rax");
+                expect_token(TOK_EQUALS);
+                bitwise();
+                emit_pop("%rcx");
+                fprintf(out, "*tmovq %%rax, (%%rcx)*n");
+                expect_token(TOK_SEMICOLON);
+            }
         }
         else {
             idx = find_var_idx(name);
@@ -914,13 +960,15 @@ parse_statement() {
         fprintf(out, "*tjmp .L%lld*n", start_lbl);
         fprintf(out, ".L%lld:*n", end_lbl);
     }
+    /* CALL EXPR STATEMENT STARTING WITH '(' (E.G. (gfp)(x); OR (*pp)(x);) */
+    else if (tok == TOK_LPAREN) { bitwise(); expect_token(TOK_SEMICOLON); }
     else {
         printf("Unknown statement, got token %s*n", tok_name(tok));
         exit(1);
     }
 }
 
-/* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 TO LOCAL STACK SLOTS AND STACK ARGS TO LOCAL SLOTS */
+/* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 AND STACK ARGS TO LOCAL SLOTS */
 parse_params() {
     extrn tok, TOK_RPAREN, TOK_IDENT, TOK_COMMA;
     extrn var_offset, var_count, out;
