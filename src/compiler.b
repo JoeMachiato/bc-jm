@@ -436,7 +436,7 @@ emit_binoper(oper) {
 emit_call(name) {
     extrn tok, out, expect_token, bitwise, emit_push, emit_pop, stack_depth, printf, fprintf, exit;
     extrn TOK_LPAREN, TOK_RPAREN, TOK_COMMA;
-    auto argc, i, pad, more;
+    auto argc, i, pad, more, stack_args, frame_bytes;
     auto args_registers[4]; 
     args_registers[0] = "%rcx";
     args_registers[1] = "%rdx";
@@ -448,7 +448,6 @@ emit_call(name) {
     if(tok != TOK_RPAREN) {
         more = 1;
         while(more) {
-            if(argc >= 4) { printf("Too many arguments in call to '%s'*n", name); exit(1); }
             bitwise();
             emit_push("%rax");
             argc = argc + 1;
@@ -458,19 +457,44 @@ emit_call(name) {
     }
     expect_token(TOK_RPAREN);
 
-    i = argc - 1;
-    while(i >= 0) {
-        emit_pop(args_registers[i]);
-        i = i - 1;
-    }
-    
-    /* 32B WINDOWS X64 SHADOW SPACE + 8B PAD IF %rsp IS MISALIGNED */
-    if (stack_depth % 2 != 0) { pad = 40; } 
-    else { pad = 32; }
+    if(argc <= 4) { 
+        i = argc - 1;
+        while(i >= 0) {
+            emit_pop(args_registers[i]);
+            i = i - 1;
+        }
+        /* 32B WINDOWS X64 SHADOW SPACE + 8B PAD IF %rsp IS MISALIGNED */
+        if (stack_depth % 2 != 0) { pad = 40; } 
+        else { pad = 32; }
 
-    fprintf(out, "*tsubq $%d, %%rsp*n", pad);
-    fprintf(out, "*tcall %s*n", name);
-    fprintf(out, "*taddq $%d, %%rsp*n", pad);
+        fprintf(out, "*tsubq $%d, %%rsp*n", pad);
+        fprintf(out, "*tcall %s*n", name);
+        fprintf(out, "*taddq $%d, %%rsp*n", pad);
+    }
+    else {
+        stack_args = argc - 4;
+        /* SHADOW SPACE (32B) + STACK ARGS + 8B PAD ABOVE STACK ARGS IF MISALIGNED */
+        pad = 0;
+        if ((stack_depth + stack_args) % 2 != 0) { pad = 8; }
+        frame_bytes = 32 + stack_args * 8 + pad;
+
+        fprintf(out, "*tsubq $%lld, %%rsp*n", frame_bytes);
+
+        /* COPY ARGS 5..N INTO 32(%rsp), 40(%rsp), ... */
+        i = 4;
+        while(i < argc) {
+            fprintf(out, "*tmovq %lld(%%rsp), %%rax*n", frame_bytes + (argc - 1 - i) * 8);
+            fprintf(out, "*tmovq %%rax, %lld(%%rsp)*n", 32 + (i - 4) * 8);
+            i = i + 1;
+        }
+        /* LOAD ARGS 1..4 INTO %rcx, %rdx, %r8, %r9 */
+        i = 0;
+        while(i < 4) { fprintf(out, "*tmovq %lld(%%rsp), %s*n", frame_bytes + (argc - 1 - i) * 8, args_registers[i]); i = i + 1; }
+        
+        fprintf(out, "*tcall %s*n", name);
+        fprintf(out, "*taddq $%lld, %%rsp*n", frame_bytes + argc * 8);
+        stack_depth = stack_depth - argc;
+    }
 }
 
 parse_factor() {
@@ -851,7 +875,7 @@ parse_statement() {
     }
 }
 
-/* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 TO LOCAL STACK SLOTS */
+/* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 TO LOCAL STACK SLOTS AND STACK ARGS TO LOCAL SLOTS */
 parse_params() {
     extrn tok, TOK_RPAREN, TOK_IDENT, TOK_COMMA;
     extrn var_offset, var_count, out;
@@ -867,21 +891,19 @@ parse_params() {
     if (tok != TOK_RPAREN) {
         more = 1;
         while (more) {
-            if (prm_count >= 4) {
-                printf("Too many parameters*n");
-                exit(1);
-            }
-            if (tok == TOK_IDENT) {
-                add_var(0); /* false */
-            }
+            if (tok == TOK_IDENT) { add_var(0); /* false */ }
             expect_token(TOK_IDENT);
-            fprintf(out, "*tmovq %s, %lld(%%rbp)*n", args_registers[prm_count], var_offset[var_count - 1]);
-            prm_count = prm_count + 1;
-            if (tok == TOK_COMMA) {
-                expect_token(TOK_COMMA);
-            } else {
-                more = 0;
+            if (prm_count < 4) {
+                fprintf(out, "*tmovq %s, %lld(%%rbp)*n", args_registers[prm_count], var_offset[var_count - 1]);
             }
+            else {
+                /* 0(%rbp)=old rbp, 8(%rbp)=retaddr, 16..40(%rbp)=shadow, 48(%rbp)=5th arg */
+                fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", 48 + (prm_count - 4) * 8);
+                fprintf(out, "*tmovq %%rax, %lld(%%rbp)*n", var_offset[var_count - 1]);
+            }
+            prm_count = prm_count + 1;
+            if (tok == TOK_COMMA) { expect_token(TOK_COMMA); } 
+            else { more = 0; }
         }
     }
 }
