@@ -26,6 +26,21 @@ TOK_SHL 268; /* << */
 TOK_SHR 269; /* >> */
 TOK_INC 270; /* ++ */
 TOK_DEC 271; /* -- */
+TOK_APLUS 272; /* =+ */
+TOK_AMINUS 273; /* =- */
+TOK_ASTAR 274; /* =* */
+TOK_ASLASH 275; /* =/ */
+TOK_APERCENT 276; /* =% */
+TOK_AAND 277; /* =& */
+TOK_AOR 278; /* =| */
+TOK_ASHL 279; /* =<< */
+TOK_ASHR 280; /* =>> */
+TOK_AEQ 281; /* === */
+TOK_ANEQ 282; /* =!= */
+TOK_ALT 283; /* =< */
+TOK_ALE 284; /* =<= */
+TOK_AGT 285; /* => */
+TOK_AGE 286; /* =>= */
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -117,8 +132,10 @@ tokenize() {
     extrn TOK_PERCENT, TOK_LT, TOK_GT, TOK_NOT, TOK_OR, TOK_AND;
     extrn TOK_SQT, TOK_STR;
     extrn TOK_SHL, TOK_SHR;
+    extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT, TOK_AAND, TOK_AOR;
+    extrn TOK_ASHL, TOK_ASHR, TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
     extrn b_char, b_lchar, read_b_char, strncmp, strlen, printf, exit;
-    auto word, c, c1, i, chars, skipping, in_comment, base, max_digit;
+    auto word, c, c1, c2, i, chars, skipping, in_comment, base, max_digit;
 
     skipping = 1;
     while(skipping) {
@@ -253,9 +270,34 @@ tokenize() {
     else if(c == 37) { word = TOK_PERCENT; seek = seek + 1; } /* '%' */
 
     /* ASSIGNMENT AND COMPARISON OPERATORS AND BITWISE SHIFT OPERATORS */
-    else if(c == 61) { /* '=' */
-        if(b_char(seek, 1) == 61) { word = TOK_EQ; seek = seek + 2; }
-        else { word = TOK_EQUALS; seek = seek + 1; }
+    else if(c == 61) { /* '=', '==', AND B COMPOUND ASSIGNMENTS */
+        c1 = b_char(seek, 1);
+        c2 = 0;
+        if(c1 != 0) { c2 = b_char(seek, 2); }
+
+        if(c1 == 61) {
+            if(c2 == 61) { word = TOK_AEQ; seek = seek + 3; } /* === */
+            else { word = TOK_EQ; seek = seek + 2; } /* == */
+        }
+        else if(c1 == 33 & c2 == 61) { word = TOK_ANEQ; seek = seek + 3; } /* =!= (LEAVES x=!y AS = !) */
+        else if(c1 == 60) {
+            if(c2 == 60) { word = TOK_ASHL; seek = seek + 3; } /* =<< */
+            else if(c2 == 61) { word = TOK_ALE; seek = seek + 3; } /* =<= */
+            else { word = TOK_ALT; seek = seek + 2; } /* =< */
+        }
+        else if(c1 == 62) {
+            if(c2 == 62) { word = TOK_ASHR; seek = seek + 3; } /* =>> */
+            else if(c2 == 61) { word = TOK_AGE; seek = seek + 3; } /* =>= */
+            else { word = TOK_AGT; seek = seek + 2; } /* => */
+        }
+        else if(c1 == 43) { word = TOK_APLUS; seek = seek + 2; } /* =+ */
+        else if(c1 == 45) { word = TOK_AMINUS; seek = seek + 2; } /* =- */
+        else if(c1 == 42) { word = TOK_ASTAR; seek = seek + 2; } /* =* */
+        else if(c1 == 47) { word = TOK_ASLASH; seek = seek + 2; } /* =/ */
+        else if(c1 == 37) { word = TOK_APERCENT; seek = seek + 2; } /* =% */
+        else if(c1 == 38) { word = TOK_AAND; seek = seek + 2; } /* =& */
+        else if(c1 == 124) { word = TOK_AOR; seek = seek + 2; } /* =| */
+        else { word = TOK_EQUALS; seek = seek + 1; } /* = */
     }
     else if(c == 33) { /* '!' */
         if(b_char(seek, 1) == 61) { word = TOK_NEQ; seek = seek + 2; }
@@ -399,6 +441,8 @@ tok_name(t) {
     extrn tok_name_buf, b_lchar;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR, TOK_INC, TOK_DEC;
+    extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT, TOK_AAND, TOK_AOR;
+    extrn TOK_ASHL, TOK_ASHR, TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_SQT, TOK_STR;
 
     if(t == TOK_EOF) { return("EOF"); }
@@ -416,6 +460,21 @@ tok_name(t) {
     if(t == TOK_SHR) { return(">>"); }
     if(t == TOK_INC) { return("++"); }
     if(t == TOK_DEC) { return("--"); }
+    if(t == TOK_APLUS) { return("=+"); }
+    if(t == TOK_AMINUS) { return("=-"); }
+    if(t == TOK_ASTAR) { return("=**"); }
+    if(t == TOK_ASLASH) { return("=/"); }
+    if(t == TOK_APERCENT) { return("=%"); }
+    if(t == TOK_AAND) { return("=&"); }
+    if(t == TOK_AOR) { return("=|"); }
+    if(t == TOK_ASHL) { return("=<<"); }
+    if(t == TOK_ASHR) { return("=>>"); }
+    if(t == TOK_AEQ) { return("==="); }
+    if(t == TOK_ANEQ) { return("=!="); }
+    if(t == TOK_ALT) { return("=<"); }
+    if(t == TOK_ALE) { return("=<="); }
+    if(t == TOK_AGT) { return("=>"); }
+    if(t == TOK_AGE) { return("=>="); }
     if(t == TOK_IF) { return("if"); }
     if(t == TOK_ELSE) { return("else"); }
     if(t == TOK_WHILE) { return("while"); }
@@ -846,10 +905,38 @@ parse_ternary() {
     return(is_lval);
 }
 
+/* MAPS COMPOUND ASSIGNMENT TOKEN (=+, =-, ...) TO ITS BINARY OPERATOR TOKEN, OR 0 */
+compound_to_binop(t) {
+    extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT;
+    extrn TOK_AAND, TOK_AOR, TOK_ASHL, TOK_ASHR;
+    extrn TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
+    extrn TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_PERCENT;
+    extrn TOK_AND, TOK_OR, TOK_SHL, TOK_SHR;
+    extrn TOK_EQ, TOK_NEQ, TOK_LT, TOK_LE, TOK_GT, TOK_GE;
+
+    if(t == TOK_APLUS) return(TOK_PLUS);
+    if(t == TOK_AMINUS) return(TOK_MINUS);
+    if(t == TOK_ASTAR) return(TOK_STAR);
+    if(t == TOK_ASLASH) return(TOK_SLASH);
+    if(t == TOK_APERCENT) return(TOK_PERCENT);
+    if(t == TOK_AAND) return(TOK_AND);
+    if(t == TOK_AOR) return(TOK_OR);
+    if(t == TOK_ASHL) return(TOK_SHL);
+    if(t == TOK_ASHR) return(TOK_SHR);
+    if(t == TOK_AEQ) return(TOK_EQ);
+    if(t == TOK_ANEQ) return(TOK_NEQ);
+    if(t == TOK_ALT) return(TOK_LT);
+    if(t == TOK_ALE) return(TOK_LE);
+    if(t == TOK_AGT) return(TOK_GT);
+    if(t == TOK_AGE) return(TOK_GE);
+    return(0);
+}
+
 parse_assign() {
     extrn tok, TOK_EQUALS, out;
-    extrn parse_ternary, emit_rvalue, emit_push, emit_pop, expect_token, fprintf, printf, exit;
-    auto is_lval;
+    extrn parse_ternary, compound_to_binop, emit_binoper, emit_rvalue;
+    extrn emit_push, emit_pop, expect_token, fprintf, printf, exit;
+    auto is_lval, binop;
 
     is_lval = parse_ternary();
     if (tok == TOK_EQUALS) {
@@ -857,6 +944,21 @@ parse_assign() {
         expect_token(TOK_EQUALS);
         emit_push("%rax");
         emit_rvalue(parse_assign());
+        emit_pop("%rcx");
+        fprintf(out, "*tmovq %%rax, (%%rcx)*n");
+        return(0);
+    }
+
+    binop = compound_to_binop(tok);
+    if(binop != 0) { /* PEEK SAVED LVALUE ADDR ON STACK SO IT SURVIVES emit_binoper */
+        if (is_lval == 0) { printf("Invalid assignment target*n"); exit(1); }
+        expect_token(tok);
+        emit_push("%rax");
+        emit_rvalue(parse_assign());
+        fprintf(out, "*tmovq %%rax, %%rcx*n");
+        fprintf(out, "*tmovq (%%rsp), %%rax*n");
+        fprintf(out, "*tmovq (%%rax), %%rax*n");
+        emit_binoper(binop);
         emit_pop("%rcx");
         fprintf(out, "*tmovq %%rax, (%%rcx)*n");
         return(0);
