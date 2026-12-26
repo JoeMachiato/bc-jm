@@ -47,6 +47,8 @@ TOK_OR 124; /* '|' */
 TOK_AND 38; /* '&' */
 TOK_SQT 39; /* '*'' */
 TOK_STR 34; /* '"' */
+TOK_QMARK 63; /* '?' */
+TOK_COLON 58; /* ':' */
 
 /* -------------------------------------------------- */
 /* LEXER STATE */
@@ -107,7 +109,7 @@ tokenize() {
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
-    extrn TOK_COMMA, TOK_SEMICOLON, TOK_LPAREN, TOK_RPAREN;
+    extrn TOK_COMMA, TOK_SEMICOLON, TOK_QMARK, TOK_COLON, TOK_LPAREN, TOK_RPAREN;
     extrn TOK_LBRACE, TOK_RBRACE, TOK_LBRACK, TOK_RBRACK;
     extrn TOK_EQUALS, TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH;
     extrn TOK_PERCENT, TOK_LT, TOK_GT, TOK_NOT, TOK_OR, TOK_AND;
@@ -190,6 +192,8 @@ tokenize() {
     /* PUNCTUATORS */
     else if(c == 44) { word = TOK_COMMA; seek = seek + 1; } /* ',' */
     else if(c == 59) { word = TOK_SEMICOLON; seek = seek + 1; } /* ';' */
+    else if(c == 63) { word = TOK_QMARK; seek = seek + 1; } /* '?' */
+    else if(c == 58) { word = TOK_COLON; seek = seek + 1; } /* ':' */
     else if(c == 40) { word = TOK_LPAREN; seek = seek + 1; } /* '(' */
     else if(c == 41) { word = TOK_RPAREN; seek = seek + 1; } /* ')' */
     else if(c == 123) { word = TOK_LBRACE; seek = seek + 1; } /* '{' */
@@ -783,8 +787,28 @@ parse_bitwise_or() {
     }
 }
 
+parse_ternary() {
+    extrn tok, TOK_QMARK, TOK_COLON, out;
+    extrn parse_bitwise_or, bitwise, expect_token, new_label, fprintf;
+    auto false_lbl, end_lbl;
+
+    parse_bitwise_or();
+    if(tok == TOK_QMARK) {
+        false_lbl = new_label();
+        end_lbl = new_label();
+        expect_token(TOK_QMARK);
+        fprintf(out, "*tcmpq $0, %%rax*n*tje .L%lld*n", false_lbl);
+        bitwise();
+        expect_token(TOK_COLON);
+        fprintf(out, "*tjmp .L%lld*n", end_lbl);
+        fprintf(out, ".L%lld:*n", false_lbl);
+        parse_ternary();
+        fprintf(out, ".L%lld:*n", end_lbl);
+    }
+}
+
 /* TOP-LEVEL EXPRESSION ENTRY POINT */
-bitwise() { parse_bitwise_or(); }
+bitwise() { parse_ternary(); }
 
 parse_statement() {
     extrn tok, tok_str, tok_val, out, return_lbl;

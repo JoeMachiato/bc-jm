@@ -88,6 +88,7 @@ $tests = [ordered]@{
     "77_octal_and_dots.b" = 149
     "78_bitwise_shifts.b" = 113
     "79_indirect_calls.b" = 114
+    "80_ternary.b" = 121
 }
 
 $passed = 0
