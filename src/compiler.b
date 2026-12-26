@@ -24,6 +24,8 @@ TOK_ELSE 266;
 TOK_WHILE 267;
 TOK_SHL 268; /* << */
 TOK_SHR 269; /* >> */
+TOK_INC 270; /* ++ */
+TOK_DEC 271; /* -- */
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -107,7 +109,7 @@ tokenize() {
     extrn seek, tok_val, tok_str, str_buf, str_len;
     extrn MAX_IDENT, MAX_STR;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
-    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE;
+    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_INC, TOK_DEC;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
     extrn TOK_COMMA, TOK_SEMICOLON, TOK_QMARK, TOK_COLON, TOK_LPAREN, TOK_RPAREN;
     extrn TOK_LBRACE, TOK_RBRACE, TOK_LBRACK, TOK_RBRACK;
@@ -238,8 +240,14 @@ tokenize() {
     }
 
     /* ARITHMETIC OPERATORS */
-    else if(c == 43) { word = TOK_PLUS; seek = seek + 1; } /* '+' */
-    else if(c == 45) { word = TOK_MINUS; seek = seek + 1; } /* '-' */
+    else if(c == 43) { /* '+' OR '++' */
+        if(b_char(seek, 1) == 43) { word = TOK_INC; seek = seek + 2; }
+        else { word = TOK_PLUS; seek = seek + 1; }
+    } 
+    else if(c == 45) { /* '-' OR '--' */
+        if(b_char(seek, 1) == 45) { word = TOK_DEC; seek = seek + 2; }
+        else { word = TOK_MINUS; seek = seek + 1; }
+    } 
     else if(c == 42) { word = TOK_STAR; seek = seek + 1; } /* '*' */
     else if(c == 47) { word = TOK_SLASH; seek = seek + 1; } /* '/' */
     else if(c == 37) { word = TOK_PERCENT; seek = seek + 1; } /* '%' */
@@ -390,7 +398,7 @@ emit_rvalue(is_lval) {
 tok_name(t) {
     extrn tok_name_buf, b_lchar;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
-    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR;
+    extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR, TOK_INC, TOK_DEC;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_SQT, TOK_STR;
 
     if(t == TOK_EOF) { return("EOF"); }
@@ -406,6 +414,8 @@ tok_name(t) {
     if(t == TOK_GE) { return(">="); }
     if(t == TOK_SHL) { return("<<"); }
     if(t == TOK_SHR) { return(">>"); }
+    if(t == TOK_INC) { return("++"); }
+    if(t == TOK_DEC) { return("--"); }
     if(t == TOK_IF) { return("if"); }
     if(t == TOK_ELSE) { return("else"); }
     if(t == TOK_WHILE) { return("while"); }
@@ -564,10 +574,10 @@ emit_call(name) {
 
 parse_factor() {
     extrn TOK_NUM, TOK_LPAREN, TOK_RPAREN, TOK_MINUS, TOK_NOT, TOK_IDENT, 
-    TOK_STAR, TOK_SQT, TOK_STR, TOK_AND, TOK_LBRACK, TOK_RBRACK;
+    TOK_STAR, TOK_SQT, TOK_STR, TOK_AND, TOK_LBRACK, TOK_RBRACK, TOK_INC, TOK_DEC;
     extrn tok, tok_val, tok_str, out, var_is_extrn, var_names, var_offset, str_len, str_buf, MAX_IDENT;
     extrn emit_rvalue, parse_assign, strncpy, b_char, b_lchar, printf, fprintf, exit;
-    auto i, str_lbl, is_lval;
+    auto i, str_lbl, is_lval, oper;
     if(tok == TOK_NUM) {
         fprintf(out, "*tmovabsq $%llu, %%rax*n", tok_val); expect_token(TOK_NUM); is_lval = 0;
     }
@@ -635,11 +645,20 @@ parse_factor() {
         if (parse_factor() == 0) { printf("Cannot take address of non-lvalue*n"); exit(1); }
         return(0);
     }
+    else if(tok == TOK_INC | tok == TOK_DEC) {
+        oper = tok;
+        expect_token(oper);
+        if(parse_factor() == 0) { printf("Invalid increment/decrement target*n"); exit(1); }
+        if(oper == TOK_INC) { fprintf(out, "*taddq $1, (%%rax)*n"); }
+        else { fprintf(out, "*tsubq $1, (%%rax)*n"); }
+        fprintf(out, "*tmovq (%%rax), %%rax*n");
+        return(0);
+    }
     else {
         printf("Expected expression, got token %s*n", tok_name(tok)); exit(1);
     }
-    /* POSTFIX: BASE[IDX] (LVALUE) AND CALLEE(ARGS) (RVALUE) */
-    while (tok == TOK_LBRACK | tok == TOK_LPAREN) {
+    /* POSTFIX: BASE[IDX] (LVALUE), CALLEE(ARGS) (RVALUE), LV++ / LV-- (RVALUE) */
+    while (tok == TOK_LBRACK | tok == TOK_LPAREN | tok == TOK_INC | tok == TOK_DEC) {
         if (tok == TOK_LBRACK) {
             emit_rvalue(is_lval);
             expect_token(TOK_LBRACK);
@@ -650,7 +669,17 @@ parse_factor() {
             fprintf(out, "*tleaq (%%rcx, %%rax, 8), %%rax*n");
             is_lval = 1;
         }
-        else { emit_rvalue(is_lval); emit_call(0); is_lval = 0; }
+        else if (tok == TOK_LPAREN) { emit_rvalue(is_lval); emit_call(0); is_lval = 0; }
+        else {
+            if (is_lval == 0) { printf("Invalid increment/decrement target*n"); exit(1); }
+            oper = tok;
+            expect_token(oper);
+            fprintf(out, "*tmovq %%rax, %%rcx*n");
+            fprintf(out, "*tmovq (%%rcx), %%rax*n");
+            if (oper == TOK_INC) { fprintf(out, "*taddq $1, (%%rcx)*n"); }
+            else { fprintf(out, "*tsubq $1, (%%rcx)*n"); }
+            is_lval = 0;
+        }
     }
     return(is_lval);
 }

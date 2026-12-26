@@ -91,6 +91,7 @@ $tests = [ordered]@{
     "80_ternary.b" = 121
     "81_assign_expr.b" = 113
     "82_expr_and_empty_stmt.b" = 44
+    "83_inc_dec.b" = 165
 }
 
 $passed = 0
