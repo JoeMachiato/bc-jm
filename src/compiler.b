@@ -382,6 +382,11 @@ emit_pop(reg) {
     stack_depth = stack_depth - 1;
 }
 
+emit_rvalue(is_lval) {
+    extrn out, fprintf;
+    if (is_lval) { fprintf(out, "*tmovq (%%rax), %%rax*n"); }
+}
+
 tok_name(t) {
     extrn tok_name_buf, b_lchar;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
@@ -561,49 +566,51 @@ parse_factor() {
     extrn TOK_NUM, TOK_LPAREN, TOK_RPAREN, TOK_MINUS, TOK_NOT, TOK_IDENT, 
     TOK_STAR, TOK_SQT, TOK_STR, TOK_AND, TOK_LBRACK, TOK_RBRACK;
     extrn tok, tok_val, tok_str, out, var_is_extrn, var_names, var_offset, str_len, str_buf, MAX_IDENT;
-    extrn strncpy, b_char, b_lchar, printf, fprintf, exit;
-    auto i, str_lbl;
+    extrn emit_rvalue, parse_assign, strncpy, b_char, b_lchar, printf, fprintf, exit;
+    auto i, str_lbl, is_lval;
     if(tok == TOK_NUM) {
-        fprintf(out, "*tmovabsq $%llu, %%rax*n", tok_val); expect_token(TOK_NUM);
+        fprintf(out, "*tmovabsq $%llu, %%rax*n", tok_val); expect_token(TOK_NUM); is_lval = 0;
     }
     else if(tok == TOK_LPAREN) {
         expect_token(TOK_LPAREN);
-        bitwise();
+        is_lval = parse_assign();
         expect_token(TOK_RPAREN);
     }
     else if(tok == TOK_MINUS) {
         expect_token(TOK_MINUS);
-        parse_factor();
+        emit_rvalue(parse_factor());
         fprintf(out, "*tnegq %%rax*n");
+        return(0);
     }
     else if(tok == TOK_NOT) {
         expect_token(TOK_NOT);
-        parse_factor();
+        emit_rvalue(parse_factor());
         fprintf(out, "*tcmpq $0, %%rax*n*tsete %%al*n*tmovzbq %%al, %%rax*n");
+        return(0);
     }
     else if(tok == TOK_IDENT) {
         auto name[8];
         strncpy(name, tok_str, MAX_IDENT - 1);
         b_lchar(name, MAX_IDENT - 1, 0);
         expect_token(TOK_IDENT);
-        if(tok == TOK_LPAREN) { 
+        if(tok == TOK_LPAREN) {
             auto lidx;
             lidx = find_local_idx(name);
-            if(lidx >= 0) {
-                fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[lidx]); emit_call(0);
-            }
-            else { emit_call(name); } 
+            if(lidx >= 0) { fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[lidx]); emit_call(0); }
+            else { emit_call(name); }
+            is_lval = 0;
         }
         else {
             auto idx;
             idx = find_var_idx(name);
-            if(var_is_extrn[idx]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
-            else fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[idx]);         
+            if(var_is_extrn[idx]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
+            else fprintf(out, "*tleaq %d(%%rbp), %%rax*n", var_offset[idx]);
+            is_lval = 1;
         }
     }
     else if(tok == TOK_SQT) {
         fprintf(out, "*tmovabsq $%llu, %%rax*n", tok_val);
-        expect_token(TOK_SQT);
+        expect_token(TOK_SQT); is_lval = 0;
     }
     else if(tok == TOK_STR) {
         /* EMIT NULL-TERMINATED BYTES IN .rodata AND LOAD ADDRESS */
@@ -616,184 +623,185 @@ parse_factor() {
         }
         fprintf(out, "0*n*t.text*n");
         fprintf(out, "*tleaq .L%d(%%rip), %%rax*n", str_lbl);
-        expect_token(TOK_STR);
+        expect_token(TOK_STR); is_lval = 0;
     }
     else if(tok == TOK_STAR) {
         expect_token(TOK_STAR);
-        parse_factor();
-        fprintf(out, "*tmovq (%%rax), %%rax*n");
+        emit_rvalue(parse_factor());
+        return(1);
     }
     else if(tok == TOK_AND) {
         expect_token(TOK_AND);
-        auto name1[8];
-        strncpy(name1, tok_str, MAX_IDENT - 1);
-        b_lchar(name1, MAX_IDENT - 1, 0);
-        expect_token(TOK_IDENT);
-        auto idx1; 
-        idx1 = find_var_idx(name1);
-
-        if(tok == TOK_LBRACK) {
-            if(var_is_extrn[idx1]) fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx1 * MAX_IDENT));
-            else fprintf(out, "*tmovq %d(%%rbp), %%rax*n", var_offset[idx1]);
-
-            while(tok == TOK_LBRACK) {
-                expect_token(TOK_LBRACK);
-                emit_push("%rax");
-                bitwise();
-                expect_token(TOK_RBRACK);
-                emit_pop("%rcx");
-                if(tok == TOK_LBRACK) {
-                    fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
-                } else {
-                    fprintf(out, "*tleaq (%%rcx, %%rax, 8), %%rax*n");
-                }
-            }
-        }
-        else {
-            if(var_is_extrn[idx1]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", asm_sym(var_names + idx1 * MAX_IDENT));
-            else fprintf(out, "*tleaq %d(%%rbp), %%rax*n", var_offset[idx1]);
-        }
+        if (parse_factor() == 0) { printf("Cannot take address of non-lvalue*n"); exit(1); }
+        return(0);
     }
     else {
         printf("Expected expression, got token %s*n", tok_name(tok)); exit(1);
     }
-    /* POSTFIX: BASE[IDX] -> *(BASE + IDX * 8) AND CALLEE(ARGS) */
-    while(tok == TOK_LBRACK | tok == TOK_LPAREN) {
+    /* POSTFIX: BASE[IDX] (LVALUE) AND CALLEE(ARGS) (RVALUE) */
+    while (tok == TOK_LBRACK | tok == TOK_LPAREN) {
         if (tok == TOK_LBRACK) {
+            emit_rvalue(is_lval);
             expect_token(TOK_LBRACK);
             emit_push("%rax");
             bitwise();
             expect_token(TOK_RBRACK);
             emit_pop("%rcx");
-            fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
+            fprintf(out, "*tleaq (%%rcx, %%rax, 8), %%rax*n");
+            is_lval = 1;
         }
-        else { emit_call(0); }
+        else { emit_rvalue(is_lval); emit_call(0); is_lval = 0; }
     }
+    return(is_lval);
 }
 
 parse_term() {
     extrn tok, TOK_STAR, TOK_SLASH, TOK_PERCENT;
-    extrn out, fprintf, parse_factor, expect_token, emit_push, emit_pop, emit_binoper;
-    auto oper;
+    extrn out, fprintf, parse_factor, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto oper, is_lval;
 
-    parse_factor();
+    is_lval = parse_factor();
     while (tok == TOK_STAR | tok == TOK_SLASH | tok == TOK_PERCENT) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
-        parse_factor();
+        emit_rvalue(parse_factor());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);
     }
+    return(is_lval);
 }
 
 parse_expression() {
     extrn tok, TOK_PLUS, TOK_MINUS;
-    extrn out, fprintf, parse_term, expect_token, emit_push, emit_pop, emit_binoper;
-    auto oper;
+    extrn out, fprintf, parse_term, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto oper, is_lval;
 
-    parse_term();
+    is_lval = parse_term();
     while (tok == TOK_PLUS | tok == TOK_MINUS) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
-        parse_term();
+        emit_rvalue(parse_term());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);
     }
+    return(is_lval);
 }
 
 parse_shift() {
     extrn tok, TOK_SHL, TOK_SHR;
-    extrn out, fprintf, parse_expression, expect_token, emit_push, emit_pop, emit_binoper;
-    auto oper;
+    extrn out, fprintf, parse_expression, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto oper, is_lval;
 
-    parse_expression();
+    is_lval = parse_expression();
     while(tok == TOK_SHL | tok == TOK_SHR) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
-        parse_expression();
+        emit_rvalue(parse_expression());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);
     }
+    return(is_lval);
 }
 
 /* EVALUATES EXPRESSION AND LEAVES RESULT IN %rax */
 parse_comparison() {
     extrn tok, TOK_LT, TOK_GT, TOK_LE, TOK_GE;
-    extrn out, fprintf, parse_shift, expect_token, emit_push, emit_pop, emit_binoper;
-    auto oper;
+    extrn out, fprintf, parse_shift, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto oper, is_lval;
 
-    parse_shift();
+    is_lval = parse_shift();
     while (tok == TOK_LT | tok == TOK_GT | tok == TOK_LE | tok == TOK_GE) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
-        parse_shift();
+        emit_rvalue(parse_shift());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);
     }
+    return(is_lval);
 }
 
 parse_equality() {
     extrn tok, TOK_EQ, TOK_NEQ;
-    extrn out, fprintf, parse_comparison, expect_token, emit_push, emit_pop, emit_binoper;
-    auto oper;
+    extrn out, fprintf, parse_comparison, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto oper, is_lval;
 
-    parse_comparison();
+    is_lval = parse_comparison();
     while (tok == TOK_EQ | tok == TOK_NEQ) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         oper = tok;
         expect_token(oper);
         emit_push("%rax");
-        parse_comparison();
+        emit_rvalue(parse_comparison());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(oper);
     }
+    return(is_lval);
 }
 
 parse_bitwise_and() {
     extrn tok, TOK_AND;
-    extrn out, fprintf, parse_equality, expect_token, emit_push, emit_pop, emit_binoper;
+    extrn out, fprintf, parse_equality, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto is_lval;
 
-    parse_equality();
+    is_lval = parse_equality();
     while (tok == TOK_AND) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         expect_token(TOK_AND);
         emit_push("%rax");
-        parse_equality();
+        emit_rvalue(parse_equality());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(TOK_AND);
     }
+    return(is_lval);
 }
 
 parse_bitwise_or() {
     extrn tok, TOK_OR;
-    extrn out, fprintf, parse_bitwise_and, expect_token, emit_push, emit_pop, emit_binoper;
+    extrn out, fprintf, parse_bitwise_and, expect_token, emit_push, emit_pop, emit_binoper, emit_rvalue;
+    auto is_lval;
 
-    parse_bitwise_and();
+    is_lval = parse_bitwise_and();
     while (tok == TOK_OR) {
+        emit_rvalue(is_lval);
+        is_lval = 0;
         expect_token(TOK_OR);
         emit_push("%rax");
-        parse_bitwise_and();
+        emit_rvalue(parse_bitwise_and());
         fprintf(out, "*tmovq %%rax, %%rcx*n");
         emit_pop("%rax");
         emit_binoper(TOK_OR);
     }
+    return(is_lval);
 }
 
 parse_ternary() {
     extrn tok, TOK_QMARK, TOK_COLON, out;
-    extrn parse_bitwise_or, bitwise, expect_token, new_label, fprintf;
-    auto false_lbl, end_lbl;
+    extrn parse_bitwise_or, bitwise, emit_rvalue, expect_token, new_label, fprintf;
+    auto false_lbl, end_lbl, is_lval;
 
-    parse_bitwise_or();
+    is_lval = parse_bitwise_or();
     if(tok == TOK_QMARK) {
+        emit_rvalue(is_lval);
         false_lbl = new_label();
         end_lbl = new_label();
         expect_token(TOK_QMARK);
@@ -802,13 +810,33 @@ parse_ternary() {
         expect_token(TOK_COLON);
         fprintf(out, "*tjmp .L%lld*n", end_lbl);
         fprintf(out, ".L%lld:*n", false_lbl);
-        parse_ternary();
+        emit_rvalue(parse_ternary());
         fprintf(out, ".L%lld:*n", end_lbl);
+        return(0);
     }
+    return(is_lval);
+}
+
+parse_assign() {
+    extrn tok, TOK_EQUALS, out;
+    extrn parse_ternary, emit_rvalue, emit_push, emit_pop, expect_token, fprintf, printf, exit;
+    auto is_lval;
+
+    is_lval = parse_ternary();
+    if (tok == TOK_EQUALS) {
+        if (is_lval == 0) { printf("Invalid assignment target*n"); exit(1); }
+        expect_token(TOK_EQUALS);
+        emit_push("%rax");
+        emit_rvalue(parse_assign());
+        emit_pop("%rcx");
+        fprintf(out, "*tmovq %%rax, (%%rcx)*n");
+        return(0);
+    }
+    return(is_lval);
 }
 
 /* TOP-LEVEL EXPRESSION ENTRY POINT */
-bitwise() { parse_ternary(); }
+bitwise() { extrn parse_assign, emit_rvalue; emit_rvalue(parse_assign()); }
 
 parse_statement() {
     extrn tok, tok_str, tok_val, out, return_lbl;
@@ -816,12 +844,12 @@ parse_statement() {
     extrn MAX_IDENT, MAX_VARS;
     extrn TOK_LBRACE, TOK_RBRACE, TOK_EOF, TOK_RETURN, TOK_SEMICOLON;
     extrn TOK_LPAREN, TOK_RPAREN, TOK_EXTRN, TOK_IDENT, TOK_COMMA;
-    extrn TOK_AUTO, TOK_LBRACK, TOK_RBRACK, TOK_NUM, TOK_STAR, TOK_EQUALS;
+    extrn TOK_AUTO, TOK_LBRACK, TOK_RBRACK, TOK_NUM, TOK_EQUALS;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
     extrn expect_token, fprintf, printf, exit, bitwise, add_var;
     extrn parse_factor, emit_push, emit_pop, emit_call, find_var_idx;
     extrn strncpy, b_lchar, new_label, tok_name;
-    auto var_idx, count, data_offset, name[8], idx, lidx, else_lbl, end_lbl, start_lbl, more;
+    auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more;
 
     if (tok == TOK_LBRACE) {
         expect_token(TOK_LBRACE);
@@ -885,71 +913,6 @@ parse_statement() {
         }
         expect_token(TOK_SEMICOLON);
     }
-    else if (tok == TOK_STAR) {
-        expect_token(TOK_STAR);
-        parse_factor();
-        emit_push("%rax");
-        expect_token(TOK_EQUALS);
-        bitwise();
-        emit_pop("%rcx");
-        fprintf(out, "*tmovq %%rax, (%%rcx)*n");
-        expect_token(TOK_SEMICOLON);
-    }
-    else if (tok == TOK_IDENT) {
-        strncpy(name, tok_str, MAX_IDENT - 1);
-        b_lchar(name, MAX_IDENT - 1, 0);
-        expect_token(TOK_IDENT);
-        if (tok == TOK_LPAREN) {
-            lidx = find_local_idx(name);
-            if(lidx >= 0) {
-                fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", var_offset[lidx]); emit_call(0);
-            }
-            else { emit_call(name); }
-            while(tok == TOK_LPAREN) { emit_call(0); }
-            expect_token(TOK_SEMICOLON);
-        }
-        else if (tok == TOK_LBRACK) {
-            idx = find_var_idx(name);
-            if (var_is_extrn[idx]) {
-                fprintf(out, "*tmovq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
-            } else {
-                fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", var_offset[idx]);
-            }
-
-            while (tok == TOK_LBRACK) {
-                expect_token(TOK_LBRACK);
-                emit_push("%rax");
-                bitwise();
-                expect_token(TOK_RBRACK);
-                emit_pop("%rcx");
-                if (tok == TOK_LBRACK | tok == TOK_LPAREN) {
-                    fprintf(out, "*tmovq (%%rcx, %%rax, 8), %%rax*n");
-                } else {
-                    fprintf(out, "*tleaq (%%rcx, %%rax, 8), %%rax*n");
-                }
-            }
-            if(tok == TOK_LPAREN) { while(tok == TOK_LPAREN) { emit_call(0); } expect_token(TOK_SEMICOLON); }
-            else {
-                emit_push("%rax");
-                expect_token(TOK_EQUALS);
-                bitwise();
-                emit_pop("%rcx");
-                fprintf(out, "*tmovq %%rax, (%%rcx)*n");
-                expect_token(TOK_SEMICOLON);
-            }
-        }
-        else {
-            idx = find_var_idx(name);
-            expect_token(TOK_EQUALS);
-            bitwise();
-            if (var_is_extrn[idx]) {
-                fprintf(out, "*tmovq %%rax, %s(%%rip)*n", asm_sym(var_names + idx * MAX_IDENT));
-            } else {
-                fprintf(out, "*tmovq %%rax, %lld(%%rbp)*n", var_offset[idx]);
-            }
-            expect_token(TOK_SEMICOLON);
-        }
-    }
     else if (tok == TOK_IF) {
         else_lbl = new_label();
         expect_token(TOK_IF);
@@ -984,12 +947,8 @@ parse_statement() {
         fprintf(out, "*tjmp .L%lld*n", start_lbl);
         fprintf(out, ".L%lld:*n", end_lbl);
     }
-    /* CALL EXPR STATEMENT STARTING WITH '(' (E.G. (gfp)(x); OR (*pp)(x);) */
-    else if (tok == TOK_LPAREN) { bitwise(); expect_token(TOK_SEMICOLON); }
-    else {
-        printf("Unknown statement, got token %s*n", tok_name(tok));
-        exit(1);
-    }
+    else if (tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
+    else { bitwise(); expect_token(TOK_SEMICOLON); }
 }
 
 /* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 AND STACK ARGS TO LOCAL SLOTS */
