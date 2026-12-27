@@ -95,6 +95,7 @@ $tests = [ordered]@{
     "84_compound_assign.b" = 127
     "85_break_continue.b" = 86
     "86_goto_labels.b" = 83
+    "87_switch_case.b" = 122
 }
 
 $passed = 0

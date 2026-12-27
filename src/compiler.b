@@ -5,6 +5,8 @@ MAX_VARS 256;
 MAX_STR 4096;
 MAX_LOOP 64;
 MAX_LABELS 64;
+MAX_SWITCH 16;
+MAX_CASES 256;
 
 /* -------------------------------------------------- */
 /* TOKEN DEFINITIONS */
@@ -46,6 +48,9 @@ TOK_AGE 286; /* =>= */
 TOK_BREAK 287;
 TOK_CONTINUE 288;
 TOK_GOTO 289;
+TOK_SWITCH 290;
+TOK_CASE 291;
+TOK_DEFAULT 292;
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -105,6 +110,12 @@ break_stack[64]; /* MAX_LOOP */
 break_depth 0;
 cont_stack[64]; /* MAX_LOOP */
 cont_depth 0;
+case_vals[256]; /* MAX_CASES */
+case_lbls[256]; /* MAX_CASES */
+case_count 0;
+sw_case_start[16]; /* MAX_SWITCH */
+sw_default_lbl[16]; /* MAX_SWITCH: -1 IF NO DEFAULT */
+sw_depth 0;
 
 /* -------------------------------------------------- */
 /* LEXER */
@@ -136,6 +147,7 @@ tokenize() {
     extrn seek, tok_val, tok_str, str_buf, str_len;
     extrn MAX_IDENT, MAX_STR;
     extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN, TOK_BREAK, TOK_CONTINUE, TOK_GOTO;
+    extrn TOK_SWITCH, TOK_CASE, TOK_DEFAULT;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_INC, TOK_DEC;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
     extrn TOK_COMMA, TOK_SEMICOLON, TOK_QMARK, TOK_COLON, TOK_LPAREN, TOK_RPAREN;
@@ -218,6 +230,9 @@ tokenize() {
         else if(strncmp(tok_str, "break", strlen("break") + 1) == 0) { word = TOK_BREAK; }
         else if(strncmp(tok_str, "continue", strlen("continue") + 1) == 0) { word = TOK_CONTINUE; }
         else if(strncmp(tok_str, "goto", strlen("goto") + 1) == 0) { word = TOK_GOTO; }
+        else if(strncmp(tok_str, "switch", strlen("switch") + 1) == 0) { word = TOK_SWITCH;}
+        else if(strncmp(tok_str, "case", strlen("case") + 1) == 0) { word = TOK_CASE;}
+        else if(strncmp(tok_str, "default", strlen("default") + 1) == 0) { word = TOK_DEFAULT;}
 
         /* ELSE IDENTIFIER */
         else { word = TOK_IDENT; }
@@ -438,13 +453,15 @@ find_local_idx(name) {
 }
 
 clear_stack() { /* DOES NOT CLEAR THE MEMORY */
-    extrn var_count, auto_count, stack_depth, break_depth, cont_depth, lbl_count;
+    extrn var_count, auto_count, stack_depth, break_depth, cont_depth, lbl_count, sw_depth, case_count;
     var_count = 0;
     auto_count = 0;
     stack_depth = 0; 
     break_depth = 0;
     cont_depth = 0;
     lbl_count = 0;
+    sw_depth = 0;
+    case_count = 0;
 }
 
 new_label() {
@@ -492,6 +509,27 @@ check_labels() {
     }
 }
 
+/* REGISTERS A CASE VALUE FOR THE INNERMOST SWITCH AND RETURNS ITS ASM LABEL ID */
+add_case(val) {
+    extrn sw_depth, sw_case_start, case_count, case_vals, case_lbls, MAX_CASES;
+    extrn new_label, printf, exit;
+    auto i, lbl;
+
+    if(sw_depth == 0) { printf("case outside switch*n"); exit(1); }
+    i = sw_case_start[sw_depth - 1];
+    while(i < case_count) {
+        if(case_vals[i] == val) { printf("Duplicate case value %lld*n", val); exit(1); }
+        i = i + 1;
+    }
+    if(case_count >= MAX_CASES) { printf("Too many switch cases*n"); exit(1); }
+
+    lbl = new_label();
+    case_vals[case_count] = val;
+    case_lbls[case_count] = lbl;
+    case_count = case_count + 1;
+    return(lbl);
+}
+
 /* -------------------------------------------------- */
 /* PARSER & CODE GENERATION */
 /* PREFIX LEADING '.' WITH _b_ TO AVOID GAS LOCATION COUNTER / .L* COLLISIONS */
@@ -524,7 +562,7 @@ emit_rvalue(is_lval) {
 
 tok_name(t) {
     extrn tok_name_buf, b_lchar;
-    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
+    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN, TOK_SWITCH, TOK_CASE, TOK_DEFAULT;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR, TOK_INC, TOK_DEC;
     extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT, TOK_AAND, TOK_AOR;
     extrn TOK_ASHL, TOK_ASHR, TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
@@ -566,6 +604,9 @@ tok_name(t) {
     if(t == TOK_BREAK) { return("break"); }
     if(t == TOK_CONTINUE) { return("continue"); }
     if(t == TOK_GOTO) { return("goto"); }
+    if(t == TOK_SWITCH) { return("switch"); }
+    if(t == TOK_DEFAULT) { return("default"); }
+    if(t == TOK_CASE) { return("case"); }
     if(t == TOK_SQT) { return("character constant"); }
     if(t == TOK_STR) { return("string"); }
 
@@ -1057,6 +1098,21 @@ parse_assign() {
 /* TOP-LEVEL EXPRESSION ENTRY POINT */
 bitwise() { extrn parse_assign, emit_rvalue; emit_rvalue(parse_assign()); }
 
+/* PARSES AN INTEGER OR CHARACTER CONSTANT (WITH OPTIONAL UNARY '-') */
+parse_const() {
+    extrn tok, tok_val, TOK_MINUS, TOK_NUM, TOK_SQT;
+    extrn expect_token, printf, exit, tok_name;
+    auto neg, val;
+
+    neg = 0;
+    if(tok == TOK_MINUS) { neg = 1; expect_token(TOK_MINUS); }
+    if(tok == TOK_NUM) {  val = tok_val; expect_token(TOK_NUM); }
+    else if(tok == TOK_SQT) { val = tok_val; expect_token(TOK_SQT); }
+    else{ printf("Expected constant, got token %s*n", tok_name(tok)); exit(1); }
+    if(neg) { val = -val; }
+    return(val);
+}
+
 parse_statement() {
     extrn tok, tok_str, tok_val, out, return_lbl;
     extrn var_count, auto_count, var_offset, var_is_extrn, var_names;
@@ -1070,7 +1126,10 @@ parse_statement() {
     extrn strncpy, b_lchar, new_label, tok_name;
     extrn TOK_BREAK, TOK_CONTINUE, break_stack, break_depth, cont_stack, cont_depth, MAX_LOOP;
     extrn TOK_GOTO, TOK_COLON, lbl_ids, lbl_defined, find_or_add_label, peek_is_colon;
-    auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more, lidx;
+    extrn TOK_SWITCH, TOK_CASE, TOK_DEFAULT, MAX_SWITCH;
+    extrn sw_depth, sw_case_start, sw_default_lbl, case_count, case_vals, case_lbls;
+    extrn parse_const, add_case;
+    auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more, lidx, disp_lbl, cval, clbl, i;
 
     if (tok == TOK_LBRACE) {
         expect_token(TOK_LBRACE);
@@ -1197,8 +1256,58 @@ parse_statement() {
         expect_token(TOK_SEMICOLON);
         fprintf(out, "*tjmp .L%lld*n", lbl_ids[lidx]);
     }
-    else if (tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
-    else if (tok == TOK_IDENT) {
+    else if(tok == TOK_SWITCH) {
+        disp_lbl = new_label();
+        end_lbl = new_label();
+        expect_token(TOK_SWITCH);
+        bitwise();
+        fprintf(out, "*tjmp .L%lld*n", disp_lbl);
+
+        if(sw_depth >= MAX_SWITCH | break_depth >= MAX_LOOP) {
+            printf("Switch nesting too deep*n"); exit(1);
+        }
+        sw_case_start[sw_depth] = case_count;
+        sw_default_lbl[sw_depth] = -1;
+        sw_depth = sw_depth + 1;
+        break_stack[break_depth] = end_lbl;
+        break_depth = break_depth + 1;
+        parse_statement();
+
+        fprintf(out, "*tjmp .L%lld*n", end_lbl);
+        fprintf(out, ".L%lld:*n", disp_lbl);
+        i = sw_case_start[sw_depth - 1];
+        while(i < case_count) {
+            /* USE movabsq SO FULL 64-BIT / NEGATIVE / MULTI-CHAR CONSTANTS WORK */
+            fprintf(out, "*tmovabsq $%lld, %%rcx*n", case_vals[i]);
+            fprintf(out, "*tcmpq %%rcx, %%rax*n*tje .L%lld*n", case_lbls[i]);
+            i = i + 1;
+        }
+        if(sw_default_lbl[sw_depth - 1] >= 0) { fprintf(out, "*tjmp .L%lld*n", sw_default_lbl[sw_depth - 1]); }
+        fprintf(out, ".L%lld:*n", end_lbl);
+        case_count = sw_case_start[sw_depth - 1];
+        sw_depth = sw_depth - 1;
+        break_depth = break_depth - 1;
+    }
+    else if(tok == TOK_CASE) {
+        expect_token(TOK_CASE);
+        cval = parse_const();
+        expect_token(TOK_COLON);
+        clbl = add_case(cval);
+        fprintf(out, ".L%lld:*n", clbl);
+        parse_statement();
+    }
+    else if(tok == TOK_DEFAULT) {
+        expect_token(TOK_DEFAULT);
+        expect_token(TOK_COLON);
+        if(sw_depth == 0) { printf("default outside switch*n"); exit(1); }
+        if(sw_default_lbl[sw_depth - 1] >= 0) { printf("Duplicate default label*n"); exit(1); }
+        clbl = new_label();
+        sw_default_lbl[sw_depth - 1] = clbl;
+        fprintf(out, ".L%lld:*n", clbl);
+        parse_statement();
+    }
+    else if(tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
+    else if(tok == TOK_IDENT) {
         if (peek_is_colon()) {
             lidx = find_or_add_label(tok_str);
             if (lbl_defined[lidx]) { printf("Duplicate label '%s'*n", tok_str); exit(1); }
