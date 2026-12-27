@@ -4,6 +4,7 @@ MAX_IDENT 64; /* INCLUDING '*0' */
 MAX_VARS 256;
 MAX_STR 4096;
 MAX_LOOP 64;
+MAX_LABELS 64;
 
 /* -------------------------------------------------- */
 /* TOKEN DEFINITIONS */
@@ -44,6 +45,7 @@ TOK_AGT 285; /* => */
 TOK_AGE 286; /* =>= */
 TOK_BREAK 287;
 TOK_CONTINUE 288;
+TOK_GOTO 289;
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -89,6 +91,10 @@ var_count 0;
 auto_count 0;
 label_id 0;
 stack_depth 0; /* TRACKS 8B PUSHES FOR 16B %rsp ALIGNMENT IN CALLS */
+lbl_names[512]; /* MAX_LABELS * (MAX_IDENT / 8) PACKED 8B/WORD */
+lbl_ids[64]; /* MAX_LABELS */
+lbl_defined[64]; /* MAX_LABELS */
+lbl_count 0;
 
 /* -------------------------------------------------- */
 /* PARSER & CODE GENERATION */
@@ -129,7 +135,7 @@ read_b_char() {
 tokenize() {
     extrn seek, tok_val, tok_str, str_buf, str_len;
     extrn MAX_IDENT, MAX_STR;
-    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN, TOK_BREAK, TOK_CONTINUE;
+    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN, TOK_BREAK, TOK_CONTINUE, TOK_GOTO;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_INC, TOK_DEC;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
     extrn TOK_COMMA, TOK_SEMICOLON, TOK_QMARK, TOK_COLON, TOK_LPAREN, TOK_RPAREN;
@@ -211,6 +217,7 @@ tokenize() {
         else if(strncmp(tok_str, "while", strlen("while") + 1) == 0) { word = TOK_WHILE; }
         else if(strncmp(tok_str, "break", strlen("break") + 1) == 0) { word = TOK_BREAK; }
         else if(strncmp(tok_str, "continue", strlen("continue") + 1) == 0) { word = TOK_CONTINUE; }
+        else if(strncmp(tok_str, "goto", strlen("goto") + 1) == 0) { word = TOK_GOTO; }
 
         /* ELSE IDENTIFIER */
         else { word = TOK_IDENT; }
@@ -338,6 +345,36 @@ tokenize() {
 
 next_token() { extrn tok; tok = tokenize(); }
 
+/* LOOKS AHEAD PAST WHITESPACE/COMMENTS FROM seek FOR ':' WITHOUT MODIFYING LEXER STATE */
+peek_is_colon() {
+    extrn seek, b_char;
+    auto p, c, skipping, in_comment;
+
+    p = seek;
+    skipping = 1;
+    while (skipping) {
+        c = b_char(p, 0);
+        while (c == 32 | c == 9 | c == 10 | c == 11 | c == 12 | c == 13) {
+            p = p + 1; c = b_char(p, 0);
+        }
+        if (c == 47) {
+            if (b_char(p, 1) == 42) {
+                p = p + 2; in_comment = 1;
+                while (in_comment) {
+                    c = b_char(p, 0);
+                    if (c == 0) { in_comment = 0; }
+                    else if (c == 42) {
+                        if (b_char(p, 1) == 47) { in_comment = 0; p = p + 2; }
+                        else { p = p + 1; }
+                    }
+                    else { p = p + 1; }
+                }
+            } else { skipping = 0; }
+        } else { skipping = 0; }
+    }
+    return(b_char(p, 0) == 58); /* ':' */
+}
+
 /* -------------------------------------------------- */
 /* SYMBOL TABLE & SEMANTIC HELPERS */
 /* USES CURRENT tok_str AS VARIABLE NAME */
@@ -401,12 +438,13 @@ find_local_idx(name) {
 }
 
 clear_stack() { /* DOES NOT CLEAR THE MEMORY */
-    extrn var_count, auto_count, stack_depth, break_depth, cont_depth;
+    extrn var_count, auto_count, stack_depth, break_depth, cont_depth, lbl_count;
     var_count = 0;
     auto_count = 0;
     stack_depth = 0; 
     break_depth = 0;
     cont_depth = 0;
+    lbl_count = 0;
 }
 
 new_label() {
@@ -415,6 +453,43 @@ new_label() {
     id = label_id;
     label_id = label_id + 1;
     return(id);
+}
+
+/* RETURNS LABEL INDEX, RESERVING A NEW ASM LABEL ID ON FIRST REFERENCE */
+find_or_add_label(name) {
+    extrn lbl_count, lbl_names, lbl_ids, lbl_defined, MAX_LABELS, MAX_IDENT;
+    extrn strncmp, strncpy, b_lchar, new_label, printf, exit;
+    auto i, slot;
+
+    i = 0;
+    while (i < lbl_count) {
+        slot = lbl_names + i * MAX_IDENT;
+        if (strncmp(slot, name, MAX_IDENT - 1) == 0) { return(i); }
+        i = i + 1;
+    }
+
+    if (lbl_count >= MAX_LABELS) { printf("Too many labels*n"); exit(1); }
+
+    slot = lbl_names + lbl_count * MAX_IDENT;
+    strncpy(slot, name, MAX_IDENT - 1);
+    b_lchar(slot, MAX_IDENT - 1, 0); /* '*0' */
+    lbl_ids[lbl_count] = new_label();
+    lbl_defined[lbl_count] = 0;
+    lbl_count = lbl_count + 1;
+    return(lbl_count - 1);
+}
+
+check_labels() {
+    extrn lbl_count, lbl_defined, lbl_names, MAX_IDENT, printf, exit;
+    auto i;
+
+    i = 0;
+    while (i < lbl_count) {
+        if (lbl_defined[i] == 0) {
+            printf("Undefined label '%s'*n", lbl_names + i * MAX_IDENT); exit(1);
+        }
+        i = i + 1;
+    }
 }
 
 /* -------------------------------------------------- */
@@ -453,7 +528,7 @@ tok_name(t) {
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR, TOK_INC, TOK_DEC;
     extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT, TOK_AAND, TOK_AOR;
     extrn TOK_ASHL, TOK_ASHR, TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
-    extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_BREAK, TOK_CONTINUE, TOK_SQT, TOK_STR;
+    extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_BREAK, TOK_CONTINUE, TOK_GOTO, TOK_SQT, TOK_STR;
 
     if(t == TOK_EOF) { return("EOF"); }
     if(t == TOK_ERROR) { return("ERROR"); }
@@ -490,6 +565,7 @@ tok_name(t) {
     if(t == TOK_WHILE) { return("while"); }
     if(t == TOK_BREAK) { return("break"); }
     if(t == TOK_CONTINUE) { return("continue"); }
+    if(t == TOK_GOTO) { return("goto"); }
     if(t == TOK_SQT) { return("character constant"); }
     if(t == TOK_STR) { return("string"); }
 
@@ -993,7 +1069,8 @@ parse_statement() {
     extrn parse_factor, emit_push, emit_pop, emit_call, find_var_idx;
     extrn strncpy, b_lchar, new_label, tok_name;
     extrn TOK_BREAK, TOK_CONTINUE, break_stack, break_depth, cont_stack, cont_depth, MAX_LOOP;
-    auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more;
+    extrn TOK_GOTO, TOK_COLON, lbl_ids, lbl_defined, find_or_add_label, peek_is_colon;
+    auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more, lidx;
 
     if (tok == TOK_LBRACE) {
         expect_token(TOK_LBRACE);
@@ -1112,7 +1189,27 @@ parse_statement() {
         if(cont_depth == 0) { printf("continue outside loop*n"); exit(1); }
         fprintf(out, "*tjmp .L%lld*n", cont_stack[cont_depth - 1]);
     }
+    else if(tok == TOK_GOTO) {
+        expect_token(TOK_GOTO);
+        if(tok != TOK_IDENT) { printf("Expected label name after goto*n"); exit(1); }
+        lidx = find_or_add_label(tok_str);
+        expect_token(TOK_IDENT);
+        expect_token(TOK_SEMICOLON);
+        fprintf(out, "*tjmp .L%lld*n", lbl_ids[lidx]);
+    }
     else if (tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
+    else if (tok == TOK_IDENT) {
+        if (peek_is_colon()) {
+            lidx = find_or_add_label(tok_str);
+            if (lbl_defined[lidx]) { printf("Duplicate label '%s'*n", tok_str); exit(1); }
+            lbl_defined[lidx] = 1;
+            expect_token(TOK_IDENT);
+            expect_token(TOK_COLON);
+            fprintf(out, ".L%lld:*n", lbl_ids[lidx]);
+            parse_statement();
+        }
+        else { bitwise(); expect_token(TOK_SEMICOLON); }
+    }
     else { bitwise(); expect_token(TOK_SEMICOLON); }
 }
 
@@ -1151,7 +1248,7 @@ parse_params() {
 
 parse_function() {
     extrn return_lbl, tok, TOK_LPAREN, TOK_RPAREN, TOK_LBRACE, TOK_RBRACE, TOK_EOF;
-    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, clear_stack;
+    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, clear_stack, check_labels;
 
     return_lbl = new_label();
     expect_token(TOK_LPAREN);
@@ -1163,6 +1260,7 @@ parse_function() {
     }
     expect_token(TOK_RBRACE);
     fprintf(out, ".L%lld:*n*tmovq %%rbp, %%rsp*n*tpopq %%rbp*n*tret*n", return_lbl);
+    check_labels();
     clear_stack();
 }
 
