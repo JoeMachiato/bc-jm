@@ -3,6 +3,7 @@
 MAX_IDENT 64; /* INCLUDING '*0' */
 MAX_VARS 256;
 MAX_STR 4096;
+MAX_LOOP 64;
 
 /* -------------------------------------------------- */
 /* TOKEN DEFINITIONS */
@@ -41,6 +42,8 @@ TOK_ALT 283; /* =< */
 TOK_ALE 284; /* =<= */
 TOK_AGT 285; /* => */
 TOK_AGE 286; /* =>= */
+TOK_BREAK 287;
+TOK_CONTINUE 288;
 
 /* SINGLE-CHAR TOKENS (ASCII CODES) */
 TOK_COMMA 44; /* ',' */
@@ -92,7 +95,10 @@ stack_depth 0; /* TRACKS 8B PUSHES FOR 16B %rsp ALIGNMENT IN CALLS */
 out 0; /* OUTPUT ASM FILE HANDLE */
 return_lbl 0; /* EPILOGUE TARGET FOR ALL RETURNS IN CURRENT FUNCTION */
 sym_buf[16]; /* MANGLED ASM SYMBOL BUFFER (128B) */
-
+break_stack[64]; /* MAX_LOOP */
+break_depth 0;
+cont_stack[64]; /* MAX_LOOP */
+cont_depth 0;
 
 /* -------------------------------------------------- */
 /* LEXER */
@@ -123,7 +129,7 @@ read_b_char() {
 tokenize() {
     extrn seek, tok_val, tok_str, str_buf, str_len;
     extrn MAX_IDENT, MAX_STR;
-    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN;
+    extrn TOK_EOF, TOK_ERROR, TOK_AUTO, TOK_EXTRN, TOK_RETURN, TOK_BREAK, TOK_CONTINUE;
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_INC, TOK_DEC;
     extrn TOK_IF, TOK_ELSE, TOK_WHILE;
     extrn TOK_COMMA, TOK_SEMICOLON, TOK_QMARK, TOK_COLON, TOK_LPAREN, TOK_RPAREN;
@@ -203,6 +209,8 @@ tokenize() {
         else if(strncmp(tok_str, "if", strlen("if") + 1) == 0) { word = TOK_IF; }
         else if(strncmp(tok_str, "else", strlen("else") + 1) == 0) { word = TOK_ELSE; }
         else if(strncmp(tok_str, "while", strlen("while") + 1) == 0) { word = TOK_WHILE; }
+        else if(strncmp(tok_str, "break", strlen("break") + 1) == 0) { word = TOK_BREAK; }
+        else if(strncmp(tok_str, "continue", strlen("continue") + 1) == 0) { word = TOK_CONTINUE; }
 
         /* ELSE IDENTIFIER */
         else { word = TOK_IDENT; }
@@ -393,10 +401,12 @@ find_local_idx(name) {
 }
 
 clear_stack() { /* DOES NOT CLEAR THE MEMORY */
-    extrn var_count, auto_count, stack_depth;
+    extrn var_count, auto_count, stack_depth, break_depth, cont_depth;
     var_count = 0;
     auto_count = 0;
     stack_depth = 0; 
+    break_depth = 0;
+    cont_depth = 0;
 }
 
 new_label() {
@@ -443,7 +453,7 @@ tok_name(t) {
     extrn TOK_IDENT, TOK_NUM, TOK_EQ, TOK_NEQ, TOK_LE, TOK_GE, TOK_SHL, TOK_SHR, TOK_INC, TOK_DEC;
     extrn TOK_APLUS, TOK_AMINUS, TOK_ASTAR, TOK_ASLASH, TOK_APERCENT, TOK_AAND, TOK_AOR;
     extrn TOK_ASHL, TOK_ASHR, TOK_AEQ, TOK_ANEQ, TOK_ALT, TOK_ALE, TOK_AGT, TOK_AGE;
-    extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_SQT, TOK_STR;
+    extrn TOK_IF, TOK_ELSE, TOK_WHILE, TOK_BREAK, TOK_CONTINUE, TOK_SQT, TOK_STR;
 
     if(t == TOK_EOF) { return("EOF"); }
     if(t == TOK_ERROR) { return("ERROR"); }
@@ -478,6 +488,8 @@ tok_name(t) {
     if(t == TOK_IF) { return("if"); }
     if(t == TOK_ELSE) { return("else"); }
     if(t == TOK_WHILE) { return("while"); }
+    if(t == TOK_BREAK) { return("break"); }
+    if(t == TOK_CONTINUE) { return("continue"); }
     if(t == TOK_SQT) { return("character constant"); }
     if(t == TOK_STR) { return("string"); }
 
@@ -939,7 +951,7 @@ parse_assign() {
     auto is_lval, binop;
 
     is_lval = parse_ternary();
-    if (tok == TOK_EQUALS) {
+    if(tok == TOK_EQUALS) {
         if (is_lval == 0) { printf("Invalid assignment target*n"); exit(1); }
         expect_token(TOK_EQUALS);
         emit_push("%rax");
@@ -980,6 +992,7 @@ parse_statement() {
     extrn expect_token, fprintf, printf, exit, bitwise, add_var;
     extrn parse_factor, emit_push, emit_pop, emit_call, find_var_idx;
     extrn strncpy, b_lchar, new_label, tok_name;
+    extrn TOK_BREAK, TOK_CONTINUE, break_stack, break_depth, cont_stack, cont_depth, MAX_LOOP;
     auto var_idx, count, data_offset, else_lbl, end_lbl, start_lbl, more;
 
     if (tok == TOK_LBRACE) {
@@ -1065,7 +1078,7 @@ parse_statement() {
             fprintf(out, ".L%lld:*n", else_lbl);
         }
     }
-    else if (tok == TOK_WHILE) {
+    else if(tok == TOK_WHILE) {
         start_lbl = new_label();
         end_lbl = new_label();
         expect_token(TOK_WHILE);
@@ -1074,9 +1087,30 @@ parse_statement() {
         bitwise();
         expect_token(TOK_RPAREN);
         fprintf(out, "*tcmpq $0, %%rax*n*tje .L%lld*n", end_lbl);
+        if (break_depth >= MAX_LOOP | cont_depth >= MAX_LOOP) {
+            printf("Loop nesting too deep*n"); exit(1);
+        }
+        break_stack[break_depth] = end_lbl;
+        break_depth = break_depth + 1;
+        cont_stack[cont_depth] = start_lbl;
+        cont_depth = cont_depth + 1;
         parse_statement();
+        break_depth = break_depth - 1;
+        cont_depth = cont_depth - 1;
         fprintf(out, "*tjmp .L%lld*n", start_lbl);
         fprintf(out, ".L%lld:*n", end_lbl);
+    }
+    else if(tok == TOK_BREAK) {
+        expect_token(TOK_BREAK);
+        expect_token(TOK_SEMICOLON);
+        if(break_depth == 0) { printf("break outside loop or switch*n"); exit(1); }
+        fprintf(out, "*tjmp .L%lld*n", break_stack[break_depth - 1]);
+    }
+    else if(tok == TOK_CONTINUE) {
+        expect_token(TOK_CONTINUE);
+        expect_token(TOK_SEMICOLON);
+        if(cont_depth == 0) { printf("continue outside loop*n"); exit(1); }
+        fprintf(out, "*tjmp .L%lld*n", cont_stack[cont_depth - 1]);
     }
     else if (tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
     else { bitwise(); expect_token(TOK_SEMICOLON); }
