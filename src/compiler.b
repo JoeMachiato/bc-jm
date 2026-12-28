@@ -1373,9 +1373,41 @@ parse_function() {
     clear_stack();
 }
 
+/* EMITS ONE .quad INITIALIZER WORD INTO CURRENT .data SECTION */
+parse_ival() {
+    extrn tok, tok_str, str_buf, str_len, out;
+    extrn TOK_NUM, TOK_MINUS, TOK_SQT, TOK_STR, TOK_IDENT;
+    extrn parse_const, expect_token, new_label, asm_sym, b_char, fprintf, printf, exit, tok_name;
+    auto val, i, str_lbl;
+
+    if(tok == TOK_NUM | tok == TOK_MINUS | tok == TOK_SQT) {
+        val = parse_const(); fprintf(out, "*t.quad %lld*n", val);
+    }
+    else if(tok == TOK_STR) {
+        /* EMIT BYTES IN .rodata, THEN RETURN TO .data FOR THE POINTER WORD */
+        i = 0;
+        str_lbl = new_label();
+        fprintf(out, "*t.section .rodata*n.L%lld:*n*t.byte ", str_lbl);
+        while(i < str_len) {
+            fprintf(out, "%d, ", b_char(str_buf, i));
+            i = i + 1;
+        }
+        fprintf(out, "0*n*t.data*n");
+        fprintf(out, "*t.quad .L%lld*n", str_lbl);
+        expect_token(TOK_STR);
+    }
+    else if(tok == TOK_IDENT) {
+        fprintf(out, "*t.quad %s*n", asm_sym(tok_str)); expect_token(TOK_IDENT);
+    }
+    else {
+        printf("Expected initializer, got token %s*n", tok_name(tok)); exit(1);
+    }
+}
+
 parse_toplevel() {
     extrn tok, tok_str, tok_val, TOK_IDENT, TOK_LPAREN, TOK_NUM, TOK_SEMICOLON, TOK_LBRACK, TOK_RBRACK;
     extrn out, strcpy, expect_token, parse_function, new_label, fprintf, printf, tok_name, exit;
+    extrn TOK_MINUS, TOK_SQT, TOK_STR, TOK_COMMA, parse_ival, asm_sym;
     auto name[8], count, data_lbl, s; /* 8 WORDS = 64 BYTES (MAX_IDENT) */
 
     strcpy(name, tok_str);
@@ -1389,10 +1421,16 @@ parse_toplevel() {
         fprintf(out, "*tpushq %%rbp*n*tmovq %%rsp, %%rbp*n*tsubq $2048, %%rsp*n");
         parse_function();
     }
-    else if (tok == TOK_NUM) {
+    else if (tok == TOK_SEMICOLON) {
+        /* IMPLICITLY ZERO-INITIALIZED GLOBAL SCALAR */
+        fprintf(out, "*t.data*n*t.globl %s*n%s:*n*t.quad 0*n", s, s);
+        expect_token(TOK_SEMICOLON);
+    }
+    else if (tok == TOK_NUM | tok == TOK_MINUS | tok == TOK_SQT | tok == TOK_STR | tok == TOK_IDENT) {
+        /* GLOBAL SCALAR OR CONSECUTIVE INITIALIZER LIST */
         fprintf(out, "*t.data*n*t.globl %s*n%s:*n", s, s);
-        fprintf(out, "*t.quad %llu*n", tok_val);
-        expect_token(TOK_NUM);
+        parse_ival();
+        while(tok == TOK_COMMA) { expect_token(TOK_COMMA); parse_ival(); }
         expect_token(TOK_SEMICOLON);
     }
     else if (tok == TOK_LBRACK) {
@@ -1412,7 +1450,7 @@ parse_toplevel() {
         fprintf(out, "*t.zero %llu*n", count * 8);
     }
     else {
-        printf("Expected (, [, or number after %s, got token %s*n", name, tok_name(tok));
+        printf("Expected (, [, ;, or number after %s, got token %s*n", name, tok_name(tok));
         exit(1);
     }
 }
