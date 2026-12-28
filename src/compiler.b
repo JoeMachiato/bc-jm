@@ -1166,29 +1166,32 @@ parse_statement() {
         expect_token(TOK_AUTO);
         more = 1;
         while (more) {
-            if (tok == TOK_IDENT) { add_var(0); } /* false */
+            if(tok == TOK_IDENT) { add_var(0); } /* false */
             expect_token(TOK_IDENT);
             var_idx = var_count - 1;
+            count = 0;
             if (tok == TOK_LBRACK) {
-                /* B VECTOR: ALLOCATE N WORDS ON STACK AND STORE BASE POINTER IN VAR SLOT */
+                /* AUTO V[N]: ALLOCATES N WORDS (0..N-1) */
                 expect_token(TOK_LBRACK);
-                if (tok != TOK_NUM | tok_val == 0 | tok_val > MAX_VARS) {
-                    printf("Invalid array size*n");
-                    exit(1);
-                }
+                if (tok != TOK_NUM | tok_val == 0 | tok_val > MAX_VARS) { printf("Invalid array size*n"); exit(1); }
                 count = tok_val;
                 expect_token(TOK_NUM);
                 expect_token(TOK_RBRACK);
-                if (auto_count + count > MAX_VARS) {
-                    printf("Too many local variables/array elements*n");
-                    exit(1);
-                }
+            }
+            else if(tok == TOK_NUM) {
+                /* CLASSIC B AUTO V N: ALLOCATES N + 1 WORDS (0..N) */
+                if (tok_val >= MAX_VARS) { printf("Invalid array size*n"); exit(1); }
+                count = tok_val + 1;
+                expect_token(TOK_NUM);
+            }
+            if(count > 0) {
+                if(auto_count + count > MAX_VARS) { printf("Too many local variables/array elements*n"); exit(1); }
                 auto_count = auto_count + count;
                 data_offset = -auto_count * 8;
                 fprintf(out, "*tleaq %lld(%%rbp), %%rax*n", data_offset);
                 fprintf(out, "*tmovq %%rax, %lld(%%rbp)*n", var_offset[var_idx]);
             }
-            if (tok == TOK_COMMA) { expect_token(TOK_COMMA); }
+            if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
             else { more = 0; }
         }
         expect_token(TOK_SEMICOLON);
@@ -1356,18 +1359,15 @@ parse_params() {
 }
 
 parse_function() {
-    extrn return_lbl, tok, TOK_LPAREN, TOK_RPAREN, TOK_LBRACE, TOK_RBRACE, TOK_EOF;
-    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, clear_stack, check_labels;
+    extrn return_lbl, tok, TOK_LPAREN, TOK_RPAREN, TOK_EXTRN, TOK_AUTO;
+    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, check_labels, clear_stack;
 
     return_lbl = new_label();
     expect_token(TOK_LPAREN);
     parse_params();
     expect_token(TOK_RPAREN);
-    expect_token(TOK_LBRACE);
-    while (tok != TOK_RBRACE & tok != TOK_EOF) {
-        parse_statement();
-    }
-    expect_token(TOK_RBRACE);
+    while(tok == TOK_EXTRN | tok == TOK_AUTO) { parse_statement(); }
+    parse_statement();
     fprintf(out, ".L%lld:*n*tmovq %%rbp, %%rsp*n*tpopq %%rbp*n*tret*n", return_lbl);
     check_labels();
     clear_stack();
