@@ -136,6 +136,94 @@ try {
             $failed++
         }
     }
+    # Multi-file & driver tests (-c, -S, -o, .o linking)
+    $mfA = Join-Path $testsDir "91_multifile_a.b"
+    $mfB = Join-Path $testsDir "91_multifile_b.b"
+    $mfExpected = 103
+
+    if (-not (Test-Path $mfA) -or -not (Test-Path $mfB)) {
+        Write-Host "SKIP  91_multifile (files not found)" -ForegroundColor Yellow
+    } else {
+        # Direct multi-file link: bc.exe a.b b.b -o mf.exe
+        Remove-Item mf.exe -ErrorAction SilentlyContinue
+        & $compilerPath $mfA $mfB -o mf.exe 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path mf.exe)) {
+            Write-Host "FAIL  91_multifile (a.b + b.b compilation failed)" -ForegroundColor Red
+            $failed++
+        } else {
+            & .\mf.exe
+            if ($LASTEXITCODE -eq $mfExpected) {
+                Write-Host "PASS  91_multifile (a.b + b.b)" -ForegroundColor Green
+                $passed++
+            } else {
+                Write-Host "FAIL  91_multifile (a.b + b.b: expected $mfExpected, got $LASTEXITCODE)" -ForegroundColor Red
+                $failed++
+            }
+        }
+
+        # Separate compilation (-c) + linking .o files
+        Remove-Item mf_a.o, mf_b.o, mf.exe -ErrorAction SilentlyContinue
+        & $compilerPath -c $mfA -o mf_a.o 2>&1 | Out-Null
+        $okA = ($LASTEXITCODE -eq 0 -and (Test-Path mf_a.o))
+        & $compilerPath -c $mfB -o mf_b.o 2>&1 | Out-Null
+        $okB = ($LASTEXITCODE -eq 0 -and (Test-Path mf_b.o))
+
+        if (-not $okA -or -not $okB) {
+            Write-Host "FAIL  91_multifile (-c compilation failed)" -ForegroundColor Red
+            $failed++
+        } else {
+            & $compilerPath mf_a.o mf_b.o -o mf.exe 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path mf.exe)) {
+                Write-Host "FAIL  91_multifile (.o + .o link failed)" -ForegroundColor Red
+                $failed++
+            } else {
+                & .\mf.exe
+                if ($LASTEXITCODE -eq $mfExpected) {
+                    Write-Host "PASS  91_multifile (-c & .o + .o)" -ForegroundColor Green
+                    $passed++
+                } else {
+                    Write-Host "FAIL  91_multifile (-c & .o + .o: expected $mfExpected, got $LASTEXITCODE)" -ForegroundColor Red
+                    $failed++
+                }
+            }
+        }
+
+        # Mixed input: .b + .o
+        Remove-Item mf.exe -ErrorAction SilentlyContinue
+        if (-not (Test-Path mf_b.o)) {
+            Write-Host "FAIL  91_multifile (.b + .o skipped, missing mf_b.o)" -ForegroundColor Red
+            $failed++
+        } else {
+            & $compilerPath $mfA mf_b.o -o mf.exe 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path mf.exe)) {
+                Write-Host "FAIL  91_multifile (.b + .o link failed)" -ForegroundColor Red
+                $failed++
+            } else {
+                & .\mf.exe
+                if ($LASTEXITCODE -eq $mfExpected) {
+                    Write-Host "PASS  91_multifile (.b + .o)" -ForegroundColor Green
+                    $passed++
+                } else {
+                    Write-Host "FAIL  91_multifile (.b + .o: expected $mfExpected, got $LASTEXITCODE)" -ForegroundColor Red
+                    $failed++
+                }
+            }
+        }
+
+        # Assembly-only (-S) must not emit runtime b_char/b_lchar
+        Remove-Item mf_a.s -ErrorAction SilentlyContinue
+        & $compilerPath -S $mfA -o mf_a.s 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path mf_a.s)) {
+            Write-Host "FAIL  91_multifile (-S failed)" -ForegroundColor Red
+            $failed++
+        } elseif (Select-String -Path mf_a.s -Pattern "^b_char:" -Quiet) {
+            Write-Host "FAIL  91_multifile (-S leaked runtime b_char into unit)" -ForegroundColor Red
+            $failed++
+        } else {
+            Write-Host "PASS  91_multifile (-S clean unit)" -ForegroundColor Green
+            $passed++
+        }
+    }
 }
 finally {
     Pop-Location

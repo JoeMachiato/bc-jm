@@ -7,6 +7,8 @@ MAX_LOOP 64;
 MAX_LABELS 64;
 MAX_SWITCH 16;
 MAX_CASES 256;
+MAX_INPUTS 64;
+MAX_CMD 4096;
 
 /* -------------------------------------------------- */
 /* TOKEN DEFINITIONS */
@@ -116,6 +118,10 @@ case_count 0;
 sw_case_start[16]; /* MAX_SWITCH */
 sw_default_lbl[16]; /* MAX_SWITCH: -1 IF NO DEFAULT */
 sw_depth 0;
+in_files[64]; /* MAX_INPUTS: INPUT FILE PATH POINTERS */
+cmd_buf[512]; /* MAX_CMD (4096B) GCC COMMAND BUFFER */
+out_name_buf[64]; /* 512B DEFAULT OUTPUT PATH BUFFER */
+tmp_name_buf[16]; /* 128B TEMP ASM FILENAME BUFFER */
 
 /* -------------------------------------------------- */
 /* LEXER */
@@ -1465,15 +1471,9 @@ parse_toplevel() {
 }
 
 parse_program() {
-    extrn out, tok, TOK_EOF, fprintf, next_token, parse_toplevel;
-
-    /* BYTE HELPERS FOR SELF-HOSTING (WINDOWS X64 ABI: %rcx=s, %rdx=i, %r8=c) */
-    fprintf(out, "*t.text*n*t.globl b_char*nb_char:*n*tmovzbq (%%rcx, %%rdx, 1), %%rax*n*tret*n");
-    fprintf(out, "*t.globl b_lchar*nb_lchar:*n*tmovb %%r8b, (%%rcx, %%rdx, 1)*n*tmovzbq %%r8b, %%rax*n*tret*n");
+    extrn tok, TOK_EOF, next_token, parse_toplevel;
     next_token();
-    while (tok != TOK_EOF) {
-        parse_toplevel();
-    }
+    while(tok != TOK_EOF) { parse_toplevel(); }
 }
 
 /* -------------------------------------------------- */
@@ -1501,37 +1501,233 @@ read_file(path) {
     return(buff);
 }
 
-compile_asm(asm_path, out_path) {
-    extrn strlen, sprintf, system, printf, exit;
-    auto cmd[64]; /* 512 BYTES */
+has_ext(path, ext) {
+    extrn strlen, strncmp;
+    auto plen, elen;
 
-    if(strlen(asm_path) + strlen(out_path) + 16 >= 512) { printf("Path too long*n"); exit(1); }
-    sprintf(cmd, "gcc *"%s*" -o *"%s*"", asm_path, out_path);
-    if(system(cmd) != 0) { printf("Assembler/Linker failed*n"); exit(1); }
+    plen = strlen(path);
+    elen = strlen(ext);
+    if(plen < elen) { return(0); }
+    return(strncmp(path + (plen - elen), ext, elen + 1) == 0);
+}
+
+is_input_file(path) {
+    extrn has_ext;
+    if(has_ext(path, ".b")) { return(1); }
+    if(has_ext(path, ".o")) { return(1); }
+    if(has_ext(path, ".s")) { return(1); }
+    if(has_ext(path, ".S")) { return(1); }
+    if(has_ext(path, ".a")) { return(1); }
+    if(has_ext(path, ".c")) { return(1); }
+    if(has_ext(path, ".obj")) { return(1); }
+    return(0);
+}
+
+append_str(buf, max_len, s) {
+    extrn strlen, strcpy, printf, exit;
+    auto len, slen;
+    len = strlen(buf);
+    slen = strlen(s);
+    if(len + slen >= max_len) { printf("Command line too long*n"); exit(1); }
+    strcpy(buf + len, s);
+}
+
+append_quoted(buf, max_len, s) {
+    extrn append_str;
+    append_str(buf, max_len, " *"");
+    append_str(buf, max_len, s);
+    append_str(buf, max_len, "*"");
+}
+
+/* DERIVES DEFAULT OUTPUT NAME IN CWD: dir/foo.b + ".o" -> "foo.o" */
+make_default_out(path, ext, dst, max_len) {
+    extrn strlen, b_char, b_lchar, append_str, printf, exit;
+    auto len, i, base, dot, c, stem_len;
+
+    len = strlen(path);
+    base = 0;
+    i = 0;
+    while(i < len) {
+        c = b_char(path, i);
+        if (c == 47 | c == 92) { base = i + 1; } /* '/' OR '\' */
+        i = i + 1;
+    }
+
+    dot = len;
+    i = base;
+    while(i < len) {
+        if (b_char(path, i) == 46) { dot = i; } /* '.' */
+        i = i + 1;
+    }
+
+    stem_len = dot - base;
+    if(stem_len <= 0 | stem_len >= max_len) { printf("Invalid filename '%s'*n", path); exit(1); }
+
+    i = 0;
+    while(i < stem_len) {
+        b_lchar(dst, i, b_char(path, base + i));
+        i = i + 1;
+    }
+    b_lchar(dst, stem_len, 0);
+    append_str(dst, max_len, ext);
+}
+
+/* EMITS SHARED B RUNTIME HELPERS ONCE AT LINK TIME (WINDOWS X64 ABI: %rcx=s, %rdx=i, %r8=c) */
+emit_runtime(rt_path) {
+    extrn fopen, fprintf, fclose, printf, exit;
+    auto f;
+    f = fopen(rt_path, "w");
+    if(!f) { printf("Cannot open %s*n", rt_path); exit(1); }
+
+    fprintf(f, "*t.text*n*t.globl b_char*nb_char:*n*tmovzbq (%%rcx, %%rdx, 1), %%rax*n*tret*n");
+    fprintf(f, "*t.globl b_lchar*nb_lchar:*n*tmovb %%r8b, (%%rcx, %%rdx, 1)*n*tmovzbq %%r8b, %%rax*n*tret*n");
+    fclose(f);
+}
+
+/* COMPILES ONE .b TRANSLATION UNIT INTO AN ISOLATED .s FILE */
+compile_b_file(src_path, asm_path) {
+    extrn seek, out, label_id;
+    extrn read_file, fopen, fclose, parse_program, clear_stack, free, printf, exit;
+    auto src;
+    clear_stack();
+    label_id = 0;
+    src = read_file(src_path);
+    seek = src;
+    out = fopen(asm_path, "w");
+    if(!out) { printf("Cannot open %s*n", asm_path); free(src); exit(1); }
+    parse_program();
+    fclose(out);
+    free(src);
 }
 
 /* -------------------------------------------------- */
 /* MAIN */
 main(argc, argv) {
-    extrn seek, out;
-    extrn read_file, fopen, fclose, parse_program, compile_asm, free, printf;
-    auto src, out_exe;
+    extrn MAX_INPUTS, MAX_CMD, in_files, cmd_buf, out_name_buf, tmp_name_buf;
+    extrn strncmp, strcpy, sprintf, system, remove, printf, b_char;
+    extrn has_ext, is_input_file, append_str, append_quoted, make_default_out;
+    extrn emit_runtime, compile_b_file;
+    auto i, arg, in_count, opt_c, opt_S, out_path, target, single_b, tmp_count, rc;
+    in_count = 0;
+    opt_c = 0;
+    opt_S = 0;
+    out_path = 0;
 
-    if (argc < 2) { printf("Usage: %s file.b [out.exe]*n", argv[0]); return(1); }
+    i = 1;
+    while(i < argc) {
+        arg = argv[i];
+        if(strncmp(arg, "-c", 3) == 0) { opt_c = 1; }
+        else if(strncmp(arg, "-S", 3) == 0) { opt_S = 1; }
+        else if(strncmp(arg, "-o", 3) == 0) {
+            i = i + 1;
+            if(i >= argc) { printf("Missing filename after -o*n"); return(1); }
+            out_path = argv[i];
+        }
+        else if(b_char(arg, 0) == 45) { printf("Unknown option '%s'*n", arg); return(1); }
+        else {
+            if(in_count >= MAX_INPUTS) { printf("Too many input files*n"); return(1); }
+            in_files[in_count] = arg;
+            in_count = in_count + 1;
+        }
+        i = i + 1;
+    }
 
-    out_exe = "out.exe";
-    if (argc >= 3) { out_exe = argv[2]; }
+    if(in_count == 0) { printf("Usage: %s [-c|-S] file.b ... [-o out]*n", argv[0]); return(1); }
+    if(opt_c & opt_S) { printf("Cannot combine -c and -S*n"); return(1); }
 
-    src = read_file(argv[1]);
-    seek = src;
+    /* LEGACY POSITIONAL OUTPUT: bc.exe file.b out.exe (USED BY bootstrap.ps1) */
+    if(opt_c == 0 & opt_S == 0 & out_path == 0 & in_count == 2) {
+        if(has_ext(in_files[0], ".b")) {
+            if(is_input_file(in_files[1]) == 0) { out_path = in_files[1]; in_count = 1; }
+        }
+    }
 
-    out = fopen("out.s", "w");
-    if (!out) { printf("Cannot open out.s*n"); return(1); }
-    parse_program();
+    if((opt_c | opt_S) & out_path != 0 & in_count > 1) {
+        printf("Cannot specify -o with multiple files in -c/-S mode*n"); return(1);
+    }
 
-    fclose(out);
-    compile_asm("out.s", out_exe);
-    free(src);
+    /* MODE -S: EMIT ASSEMBLY ONLY (NO RUNTIME, NO GCC) */
+    if(opt_S) {
+        i = 0;
+        while(i < in_count) {
+            if(has_ext(in_files[i], ".b") == 0) {
+                printf("Expected .b input for -S, got '%s'*n", in_files[i]); return(1); 
+            }
+            if(out_path != 0) { target = out_path; }
+            else {
+                make_default_out(in_files[i], ".s", out_name_buf, 512);
+                target = out_name_buf;
+            }
+            compile_b_file(in_files[i], target);
+            i = i + 1;
+        }
+        return(0);
+    }
 
+    /* MODE -c: COMPILE EACH .b TO SEPARATE .o OBJECT (NO RUNTIME) */
+    if(opt_c) {
+        i = 0;
+        while(i < in_count) {
+            if(has_ext(in_files[i], ".b") == 0) {
+                printf("Expected .b input for -c, got '%s'*n", in_files[i]); return(1); 
+            }
+            sprintf(tmp_name_buf, "_bc_%lld.s", i);
+            compile_b_file(in_files[i], tmp_name_buf);
+            if(out_path != 0) { target = out_path; }
+            else {
+                make_default_out(in_files[i], ".o", out_name_buf, 512);
+                target = out_name_buf;
+            }
+            strcpy(cmd_buf, "gcc -c");
+            append_quoted(cmd_buf, MAX_CMD, tmp_name_buf);
+            append_str(cmd_buf, MAX_CMD, " -o");
+            append_quoted(cmd_buf, MAX_CMD, target);
+            rc = system(cmd_buf);
+            remove(tmp_name_buf);
+            if(rc != 0) { printf("Assembler failed*n"); return(1); }
+            i = i + 1;
+        }
+        return(0);
+    }
+
+    /* LINK MODE: COMPILE .b UNITS, EMIT SHARED RUNTIME ONCE, LINK ALL INPUTS */
+    if(out_path == 0) { out_path = "out.exe"; }
+    single_b = 0;
+    if(in_count == 1) { if(has_ext(in_files[0], ".b")) { single_b = 1; } }
+    strcpy(cmd_buf, "gcc");
+    tmp_count = 0;
+    i = 0;
+    while(i < in_count) {
+        if(has_ext(in_files[i], ".b")) {
+            if(single_b) {
+                compile_b_file(in_files[i], "out.s");
+                append_quoted(cmd_buf, MAX_CMD, "out.s");
+            }
+            else {
+                sprintf(tmp_name_buf, "_bc_%lld.s", tmp_count);
+                compile_b_file(in_files[i], tmp_name_buf);
+                append_quoted(cmd_buf, MAX_CMD, tmp_name_buf);
+                tmp_count = tmp_count + 1;
+            }
+        }
+        else { append_quoted(cmd_buf, MAX_CMD, in_files[i]); }
+        i = i + 1;
+    }
+
+    emit_runtime("_b_rt.s");
+    append_quoted(cmd_buf, MAX_CMD, "_b_rt.s");
+    append_str(cmd_buf, MAX_CMD, " -o");
+    append_quoted(cmd_buf, MAX_CMD, out_path);
+    rc = system(cmd_buf);
+    remove("_b_rt.s");
+    
+    i = 0;
+    while(i < tmp_count) {
+        sprintf(tmp_name_buf, "_bc_%lld.s", i);
+        remove(tmp_name_buf);
+        i = i + 1;
+    }
+
+    if(rc != 0) { printf("Assembler/Linker failed*n"); return(1); }
     return(0);
 }
