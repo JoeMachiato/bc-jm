@@ -1577,10 +1577,10 @@ emit_runtime(rt_path) {
     extrn fopen, fprintf, fclose, printf, exit;
     auto f;
     f = fopen(rt_path, "w");
-    if(!f) { printf("Cannot open %s*n", rt_path); exit(1); }
-
-    fprintf(f, "*t.text*n*t.globl b_char*nb_char:*n*tmovzbq (%%rcx, %%rdx, 1), %%rax*n*tret*n");
-    fprintf(f, "*t.globl b_lchar*nb_lchar:*n*tmovb %%r8b, (%%rcx, %%rdx, 1)*n*tmovzbq %%r8b, %%rax*n*tret*n");
+    if (!f) { printf("Cannot open %s*n", rt_path); exit(1); }
+    
+    fprintf(f, "*t.text*n*t.globl b_char*n*t.globl char*nb_char:*nchar:*n*tmovzbq (%%rcx, %%rdx, 1), %%rax*n*tret*n");
+    fprintf(f, "*t.globl b_lchar*n*t.globl lchar*nb_lchar:*nlchar:*n*tmovb %%r8b, (%%rcx, %%rdx, 1)*n*tmovzbq %%r8b, %%rax*n*tret*n");
     fclose(f);
 }
 

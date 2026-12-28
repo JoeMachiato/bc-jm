@@ -99,6 +99,7 @@ $tests = [ordered]@{
     "88_global_inits.b" = 117
     "89_global_vec_inits.b" = 126
     "90_func_and_auto_compat.b" = 128
+    "92_escapes_and_aliases.b" = 123
 }
 
 $passed = 0
