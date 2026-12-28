@@ -1408,7 +1408,7 @@ parse_toplevel() {
     extrn tok, tok_str, tok_val, TOK_IDENT, TOK_LPAREN, TOK_NUM, TOK_SEMICOLON, TOK_LBRACK, TOK_RBRACK;
     extrn out, strcpy, expect_token, parse_function, new_label, fprintf, printf, tok_name, exit;
     extrn TOK_MINUS, TOK_SQT, TOK_STR, TOK_COMMA, parse_ival, asm_sym;
-    auto name[8], count, data_lbl, s; /* 8 WORDS = 64 BYTES (MAX_IDENT) */
+    auto name[8], count, init_count, data_lbl, s; /* 8 WORDS = 64 BYTES (MAX_IDENT) */
 
     strcpy(name, tok_str);
     expect_token(TOK_IDENT);
@@ -1434,20 +1434,29 @@ parse_toplevel() {
         expect_token(TOK_SEMICOLON);
     }
     else if (tok == TOK_LBRACK) {
-        /* B GLOBAL VECTOR: POINTER WORD FOLLOWED BY ZEROED ELEMENT STORAGE */
+        /* B GLOBAL VECTOR: POINTER WORD + ELEMENT STORAGE (MAX OF SIZE AND INITIALIZERS) */
         expect_token(TOK_LBRACK);
-        if (tok != TOK_NUM | tok_val == 0) {
-            printf("Invalid global array size*n");
-            exit(1);
+        count = 0;
+        if(tok != TOK_RBRACK) {
+            if(tok != TOK_NUM | tok_val == 0) { printf("Invalid global array size*n"); exit(1); }
+            count = tok_val;
+            expect_token(TOK_NUM);
         }
-        count = tok_val;
-        expect_token(TOK_NUM);
         expect_token(TOK_RBRACK);
-        expect_token(TOK_SEMICOLON);
+        if(count == 0 & tok == TOK_SEMICOLON) { printf("Invalid global array size*n"); exit(1); }
+
         data_lbl = new_label();
         fprintf(out, "*t.data*n*t.globl %s*n%s:*n", s, s);
         fprintf(out, "*t.quad .L%lld*n.L%lld:*n", data_lbl, data_lbl);
-        fprintf(out, "*t.zero %llu*n", count * 8);
+
+        init_count = 0;
+        if(tok != TOK_SEMICOLON) {  parse_ival(); init_count = 1;
+            while(tok == TOK_COMMA) {
+                expect_token(TOK_COMMA); parse_ival(); init_count = init_count + 1;
+            }
+        }
+        expect_token(TOK_SEMICOLON);
+        if (count > init_count) { fprintf(out, "*t.zero %llu*n", (count - init_count) * 8); }
     }
     else {
         printf("Expected (, [, ;, or number after %s, got token %s*n", name, tok_name(tok));
