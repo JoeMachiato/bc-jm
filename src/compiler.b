@@ -1380,34 +1380,31 @@ parse_statement() {
     else { bitwise(); expect_token(TOK_SEMICOLON); }
 }
 
-/* WINDOWS X64 ABI: SPILL INCOMING %rcx, %rdx, %r8, %r9 AND STACK ARGS TO LOCAL SLOTS */
+/* WIN64 ABI: SPILL REG ARGS INTO SHADOW SPACE (+16..+40(%rbp)) FOR CONTIGUOUS VARARGS */
 parse_params() {
     extrn tok, TOK_RPAREN, TOK_IDENT, TOK_COMMA;
-    extrn var_offset, var_count, out;
-    extrn add_var, expect_token, fprintf, printf, exit;
-    auto args_registers[4], prm_count, more;
+    extrn var_offset, var_count, auto_count, out;
+    extrn add_var, expect_token, fprintf;
+    auto prm_count, more;
 
-    args_registers[0] = "%rcx";
-    args_registers[1] = "%rdx";
-    args_registers[2] = "%r8";
-    args_registers[3] = "%r9";
     prm_count = 0;
+    if(tok != TOK_RPAREN) {
+        /* SPILL ALL 4 REG ARGS EVEN IF FEWER FORMALS ARE NAMED (E.G. printf(fmt, x1)) */
+        fprintf(out, "*tmovq %%rcx, 16(%%rbp)*n");
+        fprintf(out, "*tmovq %%rdx, 24(%%rbp)*n");
+        fprintf(out, "*tmovq %%r8, 32(%%rbp)*n");
+        fprintf(out, "*tmovq %%r9, 40(%%rbp)*n");
 
-    if (tok != TOK_RPAREN) {
         more = 1;
-        while (more) {
-            if (tok == TOK_IDENT) { add_var(0); /* false */ }
+        while(more) {
+            if(tok == TOK_IDENT) {
+                add_var(0); /* false */
+                auto_count = auto_count - 1; /* LIVES IN CALLER HOME/ARG AREA, NOT LOCAL FRAME */
+                var_offset[var_count - 1] = 16 + prm_count * 8;
+            }
             expect_token(TOK_IDENT);
-            if (prm_count < 4) {
-                fprintf(out, "*tmovq %s, %lld(%%rbp)*n", args_registers[prm_count], var_offset[var_count - 1]);
-            }
-            else {
-                /* 0(%rbp)=old rbp, 8(%rbp)=retaddr, 16..40(%rbp)=shadow, 48(%rbp)=5th arg */
-                fprintf(out, "*tmovq %lld(%%rbp), %%rax*n", 48 + (prm_count - 4) * 8);
-                fprintf(out, "*tmovq %%rax, %lld(%%rbp)*n", var_offset[var_count - 1]);
-            }
             prm_count = prm_count + 1;
-            if (tok == TOK_COMMA) { expect_token(TOK_COMMA); } 
+            if(tok == TOK_COMMA) { expect_token(TOK_COMMA); }
             else { more = 0; }
         }
     }

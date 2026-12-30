@@ -102,6 +102,7 @@ $tests = [ordered]@{
     "92_escapes_and_aliases.b" = 123
     "93_precedence_and_bitwise.b" = 117
     "94_empty_vec_and_decls.b" = 121
+    "95_varargs_shadow_space.b" = 127
 }
 
 $passed = 0
