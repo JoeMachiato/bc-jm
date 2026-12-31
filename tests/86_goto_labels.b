@@ -52,9 +52,9 @@ third:
 end4: ;
 
     x = 12;
-    goto x;
+    goto lx;
     x = 99;
-x:
+lx:
     r5 = x;
     r6 = helper(6);
 

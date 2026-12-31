@@ -372,8 +372,8 @@ tokenize() {
 
 next_token() { extrn tok; tok = tokenize(); }
 
-/* LOOKS AHEAD PAST WHITESPACE/COMMENTS FROM seek FOR ':' WITHOUT MODIFYING LEXER STATE */
-peek_is_colon() {
+/* LOOKS AHEAD PAST WHITESPACE/COMMENTS FROM seek WITHOUT MODIFYING LEXER STATE */
+peek_char() {
     extrn seek, b_char;
     auto p, c, skipping, in_comment;
 
@@ -399,7 +399,7 @@ peek_is_colon() {
             } else { skipping = 0; }
         } else { skipping = 0; }
     }
-    return(b_char(p, 0) == 58); /* ':' */
+    return(b_char(p, 0));
 }
 
 /* -------------------------------------------------- */
@@ -437,8 +437,9 @@ add_var(is_extrn) {
     var_count = var_count + 1;
 }
 
+/* RETURNS VARIABLE INDEX OR -1 IF NOT DECLARED */
 find_var_idx(name) {
-    extrn var_count, var_names, strncmp, strlen, printf, exit, MAX_IDENT;
+    extrn var_count, var_names, strncmp, strlen, MAX_IDENT;
     auto i, slot;
 
     i = 0;
@@ -447,7 +448,7 @@ find_var_idx(name) {
         if (strncmp(slot, name, strlen(name) + 1) == 0) { return(i); }
         i = i + 1;
     }
-    printf("Unknown variable '%s'*n", name); exit(1);
+    return(-1);
 }
 
 /* RETURNS LOCAL/PARAM INDEX OR -1 (DISTINGUISHES INDIRECT VS DIRECT CALLS) */
@@ -515,7 +516,7 @@ check_labels() {
     i = 0;
     while (i < lbl_count) {
         if (lbl_defined[i] == 0) {
-            printf("Undefined label '%s'*n", lbl_names + i * MAX_IDENT); exit(1);
+            printf("Undefined label or variable '%s'*n", lbl_names + i * MAX_IDENT); exit(1);
         }
         i = i + 1;
     }
@@ -780,7 +781,7 @@ parse_factor() {
     extrn TOK_NUM, TOK_LPAREN, TOK_RPAREN, TOK_MINUS, TOK_NOT, TOK_IDENT, 
     TOK_STAR, TOK_SQT, TOK_STR, TOK_AND, TOK_LBRACK, TOK_RBRACK, TOK_INC, TOK_DEC, TOK_TILDE;
     extrn tok, tok_val, tok_str, out, var_is_extrn, var_names, var_offset, str_len, str_buf, MAX_IDENT;
-    extrn emit_rvalue, parse_assign, strncpy, b_char, b_lchar, printf, fprintf, exit;
+    extrn emit_rvalue, parse_assign, lbl_ids, find_or_add_label, strncpy, b_char, b_lchar, printf, fprintf, exit;
     auto i, str_lbl, is_lval, oper;
     if(tok == TOK_NUM) {
         fprintf(out, "*tmovabsq $%llu, %%rax*n", tok_val); expect_token(TOK_NUM); is_lval = 0;
@@ -821,11 +822,19 @@ parse_factor() {
             is_lval = 0;
         }
         else {
-            auto idx;
+            auto idx, lbl_idx;
             idx = find_var_idx(name);
-            if(var_is_extrn[idx]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
-            else fprintf(out, "*tleaq %d(%%rbp), %%rax*n", var_offset[idx]);
-            is_lval = 1;
+            if(idx >= 0) {
+                if(var_is_extrn[idx]) fprintf(out, "*tleaq %s(%%rip), %%rax*n", asm_sym(var_names + idx * MAX_IDENT));
+                else { fprintf(out, "*tleaq %d(%%rbp), %%rax*n", var_offset[idx]); }
+                is_lval = 1;
+            }
+            else {
+                /* IMPLICIT INTERNAL LABEL REFERENCE (kbman.html 6.3) */
+                lbl_idx = find_or_add_label(name);
+                fprintf(out, "*tleaq .L%lld(%%rip), %%rax*n", lbl_ids[lbl_idx]);
+                is_lval = 0;
+            }
         }
     }
     else if(tok == TOK_SQT) {
@@ -1308,11 +1317,22 @@ parse_statement() {
     }
     else if(tok == TOK_GOTO) {
         expect_token(TOK_GOTO);
-        if(tok != TOK_IDENT) { printf("Expected label name after goto*n"); exit(1); }
-        lidx = find_or_add_label(tok_str);
-        expect_token(TOK_IDENT);
+        if(tok == TOK_IDENT) {
+            if(peek_char() == 59) { /* ';' */
+                if(find_var_idx(tok_str) < 0) {
+                    /* FAST PATH: DIRECT JUMP TO LABEL */
+                    lidx = find_or_add_label(tok_str);
+                    expect_token(TOK_IDENT);
+                    expect_token(TOK_SEMICOLON);
+                    fprintf(out, "*tjmp .L%lld*n", lbl_ids[lidx]);
+                    return(0);
+                }
+            }
+        }
+        /* COMPUTED GOTO: JUMP TO CODE ADDRESS EVALUATED IN %rax */
+        bitwise();
         expect_token(TOK_SEMICOLON);
-        fprintf(out, "*tjmp .L%lld*n", lbl_ids[lidx]);
+        fprintf(out, "*tjmp **%%rax*n");
     }
     else if(tok == TOK_SWITCH) {
         disp_lbl = new_label();
@@ -1365,10 +1385,11 @@ parse_statement() {
         parse_statement();
     }
     else if(tok == TOK_SEMICOLON) { expect_token(TOK_SEMICOLON); }
-    else if(tok == TOK_IDENT) {
-        if (peek_is_colon()) {
+        else if(tok == TOK_IDENT) {
+        if(peek_char() == 58) { /* ':' */
+            if(find_var_idx(tok_str) >= 0) { printf("Label '%s' conflicts with variable*n", tok_str); exit(1); }
             lidx = find_or_add_label(tok_str);
-            if (lbl_defined[lidx]) { printf("Duplicate label '%s'*n", tok_str); exit(1); }
+            if(lbl_defined[lidx]) { printf("Duplicate label '%s'*n", tok_str); exit(1); }
             lbl_defined[lidx] = 1;
             expect_token(TOK_IDENT);
             expect_token(TOK_COLON);
