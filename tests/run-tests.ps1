@@ -104,6 +104,7 @@ $tests = [ordered]@{
     "94_empty_vec_and_decls.b" = 121
     "95_varargs_shadow_space.b" = 127
     "96_computed_goto.b" = 122
+    "97_win64_stack_and_frame.b" = 117
 }
 
 $passed = 0

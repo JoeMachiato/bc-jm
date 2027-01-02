@@ -1433,14 +1433,18 @@ parse_params() {
 
 parse_function() {
     extrn return_lbl, TOK_LPAREN, TOK_RPAREN;
-    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, check_labels, clear_stack;
+    extrn out, new_label, expect_token, parse_params, parse_statement, fprintf, check_labels, clear_stack, auto_count;
+    auto frame_bytes;
 
     return_lbl = new_label();
+    fprintf(out, "*tpushq %%rbp*n*tmovq %%rsp, %%rbp*n*tsubq $.Lf%lld, %%rsp*n", return_lbl);
     expect_token(TOK_LPAREN);
     parse_params();
     expect_token(TOK_RPAREN);
     parse_statement();
+    frame_bytes = ((auto_count + 1) / 2) * 16;
     fprintf(out, ".L%lld:*n*tmovq %%rbp, %%rsp*n*tpopq %%rbp*n*tret*n", return_lbl);
+    fprintf(out, "*t.set .Lf%lld, %lld*n", return_lbl, frame_bytes);
     check_labels();
     clear_stack();
 }
@@ -1489,8 +1493,6 @@ parse_toplevel() {
     if (tok == TOK_LPAREN) {
         /* FUNCTION */
         fprintf(out, "*t.text*n*t.globl %s*n%s:*n", s, s);
-        /* PROLOGUE: 2048B (MAX_VARS * 8, 16B ALIGNED); SHADOW SPACE ALLOCATED PER CALL */
-        fprintf(out, "*tpushq %%rbp*n*tmovq %%rsp, %%rbp*n*tsubq $2048, %%rsp*n");
         parse_function();
     }
     else if (tok == TOK_SEMICOLON) {
